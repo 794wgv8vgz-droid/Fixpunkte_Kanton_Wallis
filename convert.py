@@ -199,3 +199,16 @@ refresh();
     page=index.read_text(encoding="utf-8")
     section='<section style="border:2px solid #245b38;padding:16px;border-radius:8px"><h2>Gemeinden als einzelne Layer</h2><p><a href="gemeinden.html" style="display:inline-block;background:#245b38;color:white;padding:12px 18px;border-radius:5px">Gemeindelayer öffnen / auswählen</a></p><p>Alle oder ausgewählte Gemeinden mit einem Kartenlink in GeoAdmin öffnen und separat ein- oder ausschalten.</p></section>'
     index.write_text(page.replace("<h1>Fixpunkte Kanton Wallis</h1>","<h1>Fixpunkte Kanton Wallis</h1>"+section,1),encoding="utf-8")
+
+
+# Kurze dauerhafte Einstiegsadresse mit der vom Nutzer gewählten Kartenansicht.
+if links:
+    layers = ["ch.swisstopo-vd.amtliche-vermessung,,0.31999999999999995"]
+    layers += ["KML|"+base+url+"@style=geoadmin@clampToGround=false,f" for name,url,n in links]
+    destination = ("https://map.geo.admin.ch/#/map?lang=de&center=2633296.64,1132221.57&z=3.756&topic=ech&layers="
+                   +quote(";".join(layers),safe=":/;@=,")+"&bgLayer=ch.swisstopo.swissimage")
+    escaped = html.escape(destination,quote=True)
+    Path("site/karte.html").write_text('<!doctype html><html lang="de"><meta charset="utf-8"><title>Fixpunkte Wallis – GeoAdmin</title><meta http-equiv="refresh" content="0;url='+escaped+'"><p><a href="'+escaped+'">Fixpunkte Wallis in GeoAdmin öffnen</a></p></html>',encoding="utf-8")
+    index=Path("site/index.html")
+    page=index.read_text(encoding="utf-8")
+    index.write_text(page.replace("<h1>Fixpunkte Kanton Wallis</h1>",'<h1>Fixpunkte Kanton Wallis</h1><p><a href="karte.html">GeoAdmin-Karte direkt öffnen (alle Gemeindelayer zunächst ausgeschaltet)</a></p>',1),encoding="utf-8")
