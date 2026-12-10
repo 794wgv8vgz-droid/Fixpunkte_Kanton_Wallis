@@ -166,3 +166,36 @@ if part_files:
     page = index.read_text(encoding="utf-8")
     page = page.replace("<h2>Gesamter Kanton Wallis</h2>","<h2>Gesamter Kanton Wallis</h2><p><a href='gesamt/Wallis.kmz'>Alle Punkte als eine KMZ-Datei</a> <button data-path='gesamt/Wallis.kmz'>KMZ-Link kopieren</button></p>",1)
     index.write_text(page,encoding="utf-8")
+
+
+# Gemeindelayer: jede Gemeindedatei wird als eigener GeoAdmin-Layer geladen.
+if links:
+    from urllib.parse import urlencode
+    map_base = "https://map.geo.admin.ch/#/map?"
+    params = {"lang":"de","center":"2605000,1115000","z":"5","topic":"ech","bgLayer":"ch.swisstopo.pixelkarte-farbe"}
+    prefix = map_base + urlencode(params) + "&layers="
+    def municipality_map(entries):
+        return prefix + quote(";".join("KML|"+base+url for name,url,n in entries),safe=":/;")
+    all_layers_url = html.escape(municipality_map(links),quote=True)
+    choices = "".join(f'<label class="gemeinde"><input type="checkbox" value="{html.escape(base+url,quote=True)}" checked> {html.escape(name.replace("_"," – ",1))} <small>({n} Punkte)</small> · <a href="{html.escape(municipality_map([(name,url,n)]),quote=True)}">Einzeln öffnen</a></label>' for name,url,n in links)
+    page = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fixpunkte Wallis – Gemeindelayer</title><style>body{font:16px system-ui;max-width:900px;margin:32px auto;padding:16px}label.gemeinde{display:block;padding:7px;border-bottom:1px solid #ddd}button,.primary{cursor:pointer;padding:10px 14px;margin:4px;border-radius:6px}.primary{display:inline-block;background:#245b38;color:white;text-decoration:none}small{color:#555}input[type=search]{padding:10px;width:min(100%,380px);box-sizing:border-box}</style><a href="index.html">Zur Übersicht</a><h1>Fixpunkte Wallis – Gemeindelayer</h1><p>Jede gewählte Gemeinde wird in GeoAdmin als eigener KML-Layer geladen und kann dort ein- und ausgeschaltet werden. Leere TXT-Dateien sind nicht enthalten. Bei vielen Gemeinden kann das Laden länger dauern.</p>"""
+    page += f'<p><a class="primary" href="{all_layers_url}">Alle {len(links)} Gemeinden als einzelne Layer öffnen</a></p><p>Oder Gemeinden auswählen:</p><input id="search" type="search" placeholder="Gemeinde suchen"><div><button id="all">Alle auswählen</button><button id="none">Keine auswählen</button><button id="open">Auswahl in GeoAdmin öffnen</button><button id="copy">Kartenlink kopieren</button></div><p id="status" aria-live="polite"></p><div id="choices">{choices}</div>'
+    page += """<script>
+const boxes=[...document.querySelectorAll('#choices input')], status=document.querySelector('#status');
+const prefix = '""" + prefix + """';
+function selected(){return boxes.filter(b=>b.checked)}
+function refresh(){status.textContent=selected().length+' von '+boxes.length+' Gemeinden ausgewählt'}
+function url(){return prefix+encodeURIComponent(selected().map(b=>'KML|'+b.value).join(';'))}
+document.querySelector('#all').onclick=()=>{boxes.forEach(b=>b.checked=true);refresh()};
+document.querySelector('#none').onclick=()=>{boxes.forEach(b=>b.checked=false);refresh()};
+document.querySelector('#choices').onchange=refresh;
+document.querySelector('#search').oninput=e=>{const s=e.target.value.toLowerCase();boxes.forEach(b=>b.parentElement.hidden=!b.parentElement.textContent.toLowerCase().includes(s))};
+document.querySelector('#open').onclick=()=>{if(selected().length)location.href=url();else alert('Bitte mindestens eine Gemeinde auswählen.')};
+document.querySelector('#copy').onclick=async()=>{if(!selected().length)return alert('Bitte mindestens eine Gemeinde auswählen.');try{await navigator.clipboard.writeText(url());status.textContent='Kartenlink kopiert'}catch(e){prompt('Kartenlink',url())}};
+refresh();
+</script></html>"""
+    Path("site/gemeinden.html").write_text(page,encoding="utf-8")
+    index=Path("site/index.html")
+    page=index.read_text(encoding="utf-8")
+    section='<section style="border:2px solid #245b38;padding:16px;border-radius:8px"><h2>Gemeinden als einzelne Layer</h2><p><a href="gemeinden.html" style="display:inline-block;background:#245b38;color:white;padding:12px 18px;border-radius:5px">Gemeindelayer öffnen / auswählen</a></p><p>Alle oder ausgewählte Gemeinden mit einem Kartenlink in GeoAdmin öffnen und separat ein- oder ausschalten.</p></section>'
+    index.write_text(page.replace("<h1>Fixpunkte Kanton Wallis</h1>","<h1>Fixpunkte Kanton Wallis</h1>"+section,1),encoding="utf-8")
