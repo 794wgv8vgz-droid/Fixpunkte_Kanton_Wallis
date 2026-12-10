@@ -145,3 +145,24 @@ if part_files:
     index = Path("site/index.html")
     page = index.read_text(encoding="utf-8")
     index.write_text(page.replace("<h1>Fixpunkte Kanton Wallis</h1>","<h1>Fixpunkte Kanton Wallis</h1>"+section,1),encoding="utf-8")
+
+
+# Eine einzige KMZ-Datei für den Online-Dateiimport.
+if part_files:
+    import zipfile
+    combined = ET.Element(q("kml"))
+    doc = add(combined,"Document")
+    add(doc,"name","Fixpunkte Kanton Wallis")
+    for style in styles:
+        doc.append(copy.deepcopy(style))
+    for p,n in part_files:
+        source_doc = ET.parse(p).getroot().find(q("Document"))
+        for placemark in source_doc.findall(q("Placemark")):
+            doc.append(placemark)
+    with zipfile.ZipFile("site/gesamt/Wallis.kmz","w",compression=zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
+        archive.writestr("doc.kml",ET.tostring(combined,encoding="utf-8",xml_declaration=True))
+    print("Wallis.kmz:",Path("site/gesamt/Wallis.kmz").stat().st_size,"Bytes")
+    index = Path("site/index.html")
+    page = index.read_text(encoding="utf-8")
+    page = page.replace("<h2>Gesamter Kanton Wallis</h2>","<h2>Gesamter Kanton Wallis</h2><p><a href='gesamt/Wallis.kmz'>Alle Punkte als eine KMZ-Datei</a> <button data-path='gesamt/Wallis.kmz'>KMZ-Link kopieren</button></p>",1)
+    index.write_text(page,encoding="utf-8")
