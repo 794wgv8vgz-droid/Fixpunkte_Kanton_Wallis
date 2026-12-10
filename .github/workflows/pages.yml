@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'daten/**'
+      - '*.txt'
+      - '*.TXT'
       - 'convert.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
