@@ -18,7 +18,8 @@ transform = Transformer.from_crs(2056, 4326, always_xy=True)
 out = Path("site/kml")
 out.mkdir(parents=True, exist_ok=True)
 links = []
-for source in sorted(Path("daten").rglob("*")):
+sources = sorted(set(Path(".").glob("*")) | set(Path("daten").rglob("*")))
+for source in sources:
     if not source.is_file() or source.suffix.lower() != ".txt":
         continue
     root = ET.Element("{"+NS+"}kml")
@@ -66,7 +67,10 @@ for source in sorted(Path("daten").rglob("*")):
     if not count:
         print(f"Leer: {source}")
         continue
-    target = out / source.relative_to("daten").with_suffix(".kml")
+    relative = source.relative_to("daten") if source.is_relative_to("daten") else Path(source.name)
+    target = out / relative.with_suffix(".kml")
+    if target.exists():
+        raise ValueError(f"Doppelter KML-Dateiname: {target}")
     target.parent.mkdir(parents=True,exist_ok=True)
     ET.ElementTree(root).write(target,encoding="utf-8",xml_declaration=True)
     links.append((source.stem,quote(target.relative_to("site").as_posix()),count))
