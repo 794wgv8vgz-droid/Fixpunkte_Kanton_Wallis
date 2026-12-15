@@ -1,5 +1,5 @@
 from pathlib import Path
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal
 import json, shutil
 import xml.etree.ElementTree as ET
@@ -32,5 +32,17 @@ for p in points:
 if not points:
     raise ValueError('Keine Fixpunkte gefunden')
 shutil.copytree('fixpunkt-app',dest,dirs_exist_ok=True,ignore=shutil.ignore_patterns('schema.sql'))
-(dest/'punkte.json').write_text(json.dumps(points,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+groups=defaultdict(list)
+for p in points:
+    groups[p['gemeinde']].append(p)
+folder=dest/'gemeinden'
+folder.mkdir(exist_ok=True)
+manifest=[]
+for i,(name,group) in enumerate(sorted(groups.items())):
+    filename=f'gemeinden/{i:03d}.json'
+    (dest/filename).write_text(json.dumps(group,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+    manifest.append(dict(name=name,path=filename,count=len(group),bounds=[min(p['lat'] for p in group),min(p['lon'] for p in group),max(p['lat'] for p in group),max(p['lon'] for p in group)]))
+(dest/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+# Compact search index, requested only when searching a point number.
+(dest/'suche.json').write_text(json.dumps([[p['nummer'],p['gemeinde']] for p in points],ensure_ascii=False,separators=(',',':')),encoding='utf-8')
 print(f'Fixpunkt-App: {len(points)} Punkte; {duplicates} identische Dubletten; {conflicts} Einträge mit mehrdeutiger Punktnummer')
