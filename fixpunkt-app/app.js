@@ -230,7 +230,71 @@ $("dxf").onclick=async()=>{if(!adminOnly())return;try{await prepareExport();cons
 $("history").onclick=async()=>{if(!adminOnly())return;try{const rows=await allRows("fp_history",["id"]);download("Kontrollverlauf.csv","\ufeff"+csv([["Gemeinde","Punktnummer","E","N","H","Code","Zustand","Datum","Mitarbeiter-ID"],...rows.map(r=>[...JSON.parse(r.point_key),names[r.status],r.checked_at,r.reported_by])]),"text/csv;charset=utf-8")}catch(e){say(e.message)}};
 $("import").onclick=async()=>{if(!adminOnly())return;const files=[...$("files").files];if(!files.length)return say("Bitte TXT-Dateien wählen.");$("import").disabled=true;let saved=0;try{const rows=new Map();for(const f of files){const gemeinde=f.name.replace(/\.txt$/i,"");if(!/^[0-9]{4}_.+/.test(gemeinde)||gemeinde.length>150)throw Error("Dateiname muss mit Gemeindenummer_ beginnen: "+f.name);await loadMunicipality(gemeinde);let bytes=await f.arrayBuffer(),txt;try{txt=new TextDecoder("utf-8",{fatal:true}).decode(bytes)}catch{txt=new TextDecoder("windows-1252").decode(bytes)}for(const [i,line] of txt.split(/\r?\n/).entries()){if(!line.trim())continue;const a=line.split(",").map(x=>x.trim());const [nummer,e,n,h,code]=a;if(a.length!==5||!/^\d{1,30}$/.test(nummer)||!e||!n||!(Number(e)>=2400000&&Number(e)<=2900000&&Number(n)>=1000000&&Number(n)<=1400000)|| (h!==""&&!(Number(h)>=-1000&&Number(h)<=10000))||code.length>30)throw Error(f.name+" Zeile "+(i+1)+": ungültig");const p={gemeinde,nummer,e:Number(e),n:Number(n),h:h===""?null:Number(h),code};const k=ident(p);if(base.some(b=>b.duplicate&&ident(b)===k))throw Error("Mehrdeutige Originalpunktnummer – vor Import fachlich klären: "+k);if(rows.has(k))throw Error("Doppelter Punkt: "+k);rows.set(k,p)}}if(!rows.size)return say("Keine Punkte in den Dateien.");if(!confirm(rows.size+" Punkte importieren oder aktualisieren? Bestehende Punkte werden nicht gelöscht."))return;const list=[...rows.values()];for(let i=0;i<list.length;i+=250){const part=list.slice(i,i+250);const {error}=await db.from("fp_imports").upsert(part,{onConflict:"gemeinde,nummer"});if(error)throw error;saved+=part.length}await refresh();say(saved+" Punkte importiert. Neue oder geänderte Punkte sind unkontrolliert.")}catch(e){say("Import: "+saved+" gespeichert; "+e.message)}finally{$("import").disabled=false}};
 async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(window.FP_CONFIG?.url&&window.FP_CONFIG?.key){await new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js";script.onload=resolve;script.onerror=()=>reject(Error("Anmeldedienst konnte nicht geladen werden"));document.head.append(script)});db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await session();window.addEventListener("focus",()=>{if(role)refresh().catch(e=>say(e.message))});setInterval(()=>{if(role&&!document.hidden)refresh().catch(e=>say(e.message))},60000)}else{$("notice").textContent="Gemeinde wählen oder Fixpunkt suchen · Meldungen werden lokal auf diesem Gerät gespeichert."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
-$("localExport").hidden=!localMode;
-$("localExport").onclick=()=>{const rows=[...readLocal()].map(([k,v])=>[...JSON.parse(k),names[v.status],v.checked_at]);download("Fixpunktmeldungen_lokal.csv","\ufeff"+csv([["Gemeinde","Punktnummer","E_LV95","N_LV95","Hoehe","Code","Zustand","Kontrolldatum"],...rows]),"text/csv;charset=utf-8")};
+// Einfacher Gemeindeexport – Originaldaten, niemals Kartenkoordinaten.
+let exportSeq=0,exportRows=[],exportReady=false;
+const exportStates={all:"Alle",present:"Vorhanden",notmissing:"Ohne_Fehlende",missing:"Nicht_Vorhanden",unknown:"Unkontrolliert"};
+function exportFilter(p,filter){const s=state(p).status;return filter==="all"||filter==="notmissing"&&s!=="missing"||s===filter}
+function currentExportRows(){return exportRows.filter(p=>exportFilter(p,$("exportStatus").value))}
+function hasHeight(p){return p.h!==null&&p.h!==undefined&&String(p.h).trim()!==""&&Number.isFinite(Number(p.h))}
+function exportCount(){
+ const rows=currentExportRows(),n=rows.filter(hasHeight).length,missing=rows.length-n;
+ $("exportCount").textContent=exportReady?rows.length.toLocaleString("de-CH")+" ausgewählte Fixpunkte"+(missing?" · "+missing+" ohne Höhe (nur CSV)":""):"Gemeindedaten werden geladen …";
+ $("simpleDownload").disabled=!exportReady||!n;
+ $("rawControlExport").disabled=!exportReady||!rows.length;
+}
+async function loadExport(){
+ const seq=++exportSeq,name=$("exportMunicipality").value;
+ exportReady=false;exportRows=[];$("exportMessage").textContent="";exportCount();
+ if(!name){$("exportCount").textContent="Keine Gemeinde verfügbar.";return}
+ try{
+   await loadMunicipality(name);if(role)await refresh();if(seq!==exportSeq)return;
+   if(localMode)states=readLocal();
+   exportRows=(byMunicipality.get(name)||[]).slice().sort((a,b)=>a.nummer.localeCompare(b.nummer,"de",{numeric:true})||Number(a.e)-Number(b.e)||Number(a.n)-Number(b.n));
+   exportReady=true;exportCount();
+ }catch(e){if(seq===exportSeq){$("exportCount").textContent="Gemeindedaten konnten nicht geladen werden.";$("exportMessage").textContent=e.message}}
+}
+function openExport(){
+ const dialog=$("simpleExport"),select=$("exportMunicipality"),names=namesOfMunicipalities(),preferred=selected?.gemeinde||[...active][0]||select.value;
+ select.replaceChildren();
+ for(const name of names){const o=document.createElement("option");o.value=name;o.textContent=name.replace("_"," – ");select.append(o)}
+ if(names.includes(preferred))select.value=preferred;
+ $("exportScope").textContent=localMode?"Kontrollzustände dieses Geräts. Noch keine gemeinsame Speicherung.":"Kontrollzustände aus der gemeinsamen Datenbank.";
+ if(!dialog.open)dialog.showModal();loadExport();
+}
+$("localExport").hidden=false;
+$("localExport").onclick=openExport;
+$("exportClose").onclick=()=>{$("simpleExport").close();exportSeq++};
+$("exportMunicipality").onchange=loadExport;$("exportStatus").onchange=()=>{$("exportMessage").textContent="";exportCount()};
+function exportFilename(){return $("exportMunicipality").value.replace(/[<>:"/\\|?*\x00-\x1f]/g,"_")+"_"+exportStates[$("exportStatus").value]}
+function makeDxf(rows){
+ const layers={unknown:["FP_UNKONTROLLIERT",5],present:["FP_VORHANDEN",3],missing:["FP_NICHT_VORHANDEN",1]},a=[];
+ const put=(...v)=>a.push(...v);
+ put(0,"SECTION",2,"HEADER",9,"$ACADVER",1,"AC1009",0,"ENDSEC",0,"SECTION",2,"TABLES",0,"TABLE",2,"LTYPE",70,1,0,"LTYPE",2,"CONTINUOUS",70,0,3,"Solid line",72,65,73,0,40,0,0,"ENDTAB",0,"TABLE",2,"LAYER",70,3);
+ for(const [l,color] of Object.values(layers))put(0,"LAYER",2,l,70,0,62,color,6,"CONTINUOUS");
+ put(0,"ENDTAB",0,"ENDSEC",0,"SECTION",2,"ENTITIES");
+ for(const p of rows){const l=layers[state(p).status][0];put(0,"POINT",8,l,10,p.e,20,p.n,30,p.h,0,"TEXT",8,l,10,p.e,20,p.n,30,p.h,40,.5,1,String(p.nummer).replace(/[\r\n]/g," "))}
+ put(0,"ENDSEC",0,"EOF");return a.join("\r\n")+"\r\n";
+}
+$("simpleExportForm").onsubmit=e=>{
+ e.preventDefault();if(!exportReady)return;
+ if(localMode)states=readLocal();
+ const rows=currentExportRows(),valid=rows.filter(hasHeight),filename=exportFilename(),format=new FormData(e.currentTarget).get("simpleFormat");
+ if(!valid.length){exportCount();return}
+ try{
+  if(format==="dxf"){download(filename+".dxf",makeDxf(valid));}
+  else{
+   const numbers=new Map(exportRows.map((p,i)=>[p,i+1]));
+   const txt=valid.map(p=>[numbers.get(p),p.e,p.n,p.h,("FP_"+p.nummer+"_"+p.code+"_"+state(p).status).replace(/[,\"\r\n]/g,"_")].join(",")).join("\r\n")+"\r\n";
+   download(filename+".txt",txt);
+  }
+  $("exportMessage").textContent=valid.length+" Punkte exportiert (LV95)."+(rows.length>valid.length?" "+(rows.length-valid.length)+" ohne Höhe ausgelassen; diese sind in CSV enthalten.":"")+(format==="txt"?" PENZD: Originalnummer in der Beschreibung.":"");
+ }catch(err){$("exportMessage").textContent="Export fehlgeschlagen: "+err.message}
+};
+$("rawControlExport").onclick=()=>{
+ if(!exportReady)return;if(localMode)states=readLocal();
+ const rows=currentExportRows();if(!rows.length)return;
+ download(exportFilename()+".csv","\ufeff"+csv([["Gemeinde","Punktnummer","E_LV95","N_LV95","Hoehe","Code","Zustand","Kontrolldatum"],...rows.map(p=>[p.gemeinde,p.nummer,p.e,p.n,p.h,p.code,names[state(p).status],state(p).checked_at])]),"text/csv;charset=utf-8");
+ $("exportMessage").textContent=rows.length+" Punkte als Kontrollliste exportiert.";
+};
 window.addEventListener("storage",e=>{if(localMode&&e.key===localKey){states=readLocal();if(selected)choose(selected);redraw()}});
 init();
