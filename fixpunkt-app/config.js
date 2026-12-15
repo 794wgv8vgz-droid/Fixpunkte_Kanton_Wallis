@@ -1,2 +1,2 @@
-// Nur öffentliche Supabase-Projekt-URL und publishable key, niemals secret/service_role.
-window.FP_CONFIG={url:'',key:''};
+// Öffentliche Projekt-URL und Publishable Key. Kein Secret Key.
+window.FP_CONFIG={url:'https://dzlbaqimhaizmpnfwypm.supabase.co',key:'sb_publishable_EYlzCDqazykShyUewZPL2Q_Sxw_KiFT'};
