@@ -1,7 +1,7 @@
 from pathlib import Path
 from collections import Counter, defaultdict
 from decimal import Decimal
-import json, shutil
+import json, shutil, hashlib
 import xml.etree.ElementTree as ET
 ns={'k':'http://www.opengis.net/kml/2.2'}
 dest=Path('site/app')
@@ -39,8 +39,10 @@ folder=dest/'gemeinden'
 folder.mkdir(exist_ok=True)
 manifest=[]
 for i,(name,group) in enumerate(sorted(groups.items())):
-    filename=f'gemeinden/{i:03d}.json'
-    (dest/filename).write_text(json.dumps(group,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+    payload=json.dumps(group,ensure_ascii=False,separators=(',',':'))
+    digest=hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]
+    filename=f'gemeinden/{i:03d}-{digest}.json'
+    (dest/filename).write_text(payload,encoding='utf-8')
     manifest.append(dict(name=name,path=filename,count=len(group),bounds=[min(p['lat'] for p in group),min(p['lon'] for p in group),max(p['lat'] for p in group),max(p['lon'] for p in group)]))
 (dest/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
 # Compact search index, requested only when searching a point number.
