@@ -245,7 +245,7 @@ function sharedStatus(){
  $("notice").textContent=sharedReady?"Gemeinsamer Kontrollstand · automatisch synchronisiert": "Gemeinsame Datenbank noch nicht erreichbar · Meldungen deaktiviert";
  $("migrateLocal").hidden=!sharedReady||!readLocal().size;
 }
-async function syncShared(){try{await refresh();sharedStatus()}catch(e){sharedStatus();say("Synchronisierung: "+e.message)}}
+async function syncShared(){try{await refresh();sharedStatus()}catch(e){sharedReady=false;sharedStatus();if(selected)choose(selected);say("Synchronisierung fehlgeschlagen; letzter bekannter Stand: "+e.message)}}
 async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(!localMode){await new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js";script.onload=resolve;script.onerror=()=>reject(Error("Datenbankdienst konnte nicht geladen werden"));document.head.append(script)});db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await syncShared();window.addEventListener("focus",syncShared);setInterval(()=>{if(!document.hidden)syncShared()},15000)}else{$("notice").textContent="Gemeinde wählen oder Fixpunkt suchen · Meldungen werden lokal auf diesem Gerät gespeichert."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
 $("migrateLocal").onclick=async()=>{
  if(!sharedReady||!await ensureCode())return;
