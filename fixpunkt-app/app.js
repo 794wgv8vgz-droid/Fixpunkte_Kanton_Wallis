@@ -7,13 +7,15 @@ let manifest=[],loaded=new Map(),loading=new Map(),imported=[],searchIndex=null;
 const ident=p=>JSON.stringify([p.gemeinde,p.nummer]);
 const revision=p=>JSON.stringify([p.gemeinde,p.nummer,Number(p.e).toFixed(3),Number(p.n).toFixed(3),p.h==null?"":Number(p.h).toFixed(3),String(p.code)]);
 const state=p=>states.get(revision(p))||{status:"unknown",checked_at:null};
-const map=L.map("map",{maxZoom:21,zoomSnap:0,preferCanvas:true}).setView([46.28,7.85],10);
-const tile=id=>L.tileLayer("https://wmts.geo.admin.ch/1.0.0/"+id+"/default/current/3857/{z}/{x}/{y}.jpeg",{maxNativeZoom:18,maxZoom:21,attribution:"© swisstopo"});
+const map=L.map("map",{maxZoom:21,zoomSnap:0,preferCanvas:true,zoomAnimation:false,fadeAnimation:false}).setView([46.28,7.85],10);
+const tile=id=>L.tileLayer("https://wmts.geo.admin.ch/1.0.0/"+id+"/default/current/3857/{z}/{x}/{y}.jpeg",{maxNativeZoom:18,maxZoom:21,updateWhenIdle:true,updateWhenZooming:false,keepBuffer:2,attribution:"© swisstopo"});
 const sat=tile("ch.swisstopo.swissimage").addTo(map), land=tile("ch.swisstopo.pixelkarte-farbe");
-const av=L.tileLayer.wms("https://wms.geo.admin.ch/",{layers:"ch.swisstopo-vd.amtliche-vermessung",format:"image/png",transparent:true,version:"1.3.0",opacity:.32,maxZoom:21,attribution:"© Amtliche Vermessung / swisstopo"}).addTo(map);
+const av=L.tileLayer.wms("https://wms.geo.admin.ch/",{layers:"ch.swisstopo-vd.amtliche-vermessung",format:"image/png",transparent:true,version:"1.3.0",opacity:.32,maxZoom:21,updateWhenIdle:true,updateWhenZooming:false,keepBuffer:1,tileSize:512,attribution:"© Amtliche Vermessung / swisstopo"});
+function syncAV(){const enabled=$("avToggle").checked;const show=enabled&&map.getZoom()>=14;if(show&&!map.hasLayer(av))av.addTo(map);if(!show&&map.hasLayer(av))map.removeLayer(av);$("avHint").textContent=enabled&&!show?"Aktiv · erscheint beim Hineinzoomen":"";}
+map.on("zoomend",syncAV);syncAV();
 function background(useSat){if(useSat){map.removeLayer(land);sat.addTo(map);sat.bringToBack()}else{map.removeLayer(sat);land.addTo(map);land.bringToBack()}$("baseSat").setAttribute("aria-pressed",String(useSat));$("baseLand").setAttribute("aria-pressed",String(!useSat));}
 $("baseSat").onclick=()=>background(true);$("baseLand").onclick=()=>background(false);
-$("avToggle").onchange=()=>{$("avToggle").checked?av.addTo(map):map.removeLayer(av)};
+$("avToggle").onchange=syncAV;
 $("closePoint").onclick=()=>{selected=null;$("panel").hidden=true;redraw()};
 $("municipalitySearch").oninput=filterMunicipalities;
 function filterMunicipalities(){const q=$("municipalitySearch").value.toLowerCase().trim();for(const label of $("municipalities").children)label.hidden=!label.textContent.toLowerCase().includes(q)}
@@ -22,7 +24,7 @@ const canvas=document.createElement("canvas");canvas.className="fp-overlay";map.
 const ctx=canvas.getContext("2d");let visible=[],redrawPending=false;
 function draw(){
   redrawPending=false;const size=map.getSize(),ratio=devicePixelRatio||1;
-  canvas.width=size.x*ratio;canvas.height=size.y*ratio;canvas.style.width=size.x+"px";canvas.style.height=size.y+"px";canvas.style.left="0";canvas.style.top="0";ctx.scale(ratio,ratio);
+  if(canvas.width!==Math.round(size.x*ratio)||canvas.height!==Math.round(size.y*ratio)){canvas.width=Math.round(size.x*ratio);canvas.height=Math.round(size.y*ratio);canvas.style.width=size.x+"px";canvas.style.height=size.y+"px";canvas.style.left="0";canvas.style.top="0"}ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,size.x,size.y);
   const bounds=map.getBounds().pad(.02),z=map.getZoom(),radius=z<10?2.8:z<13?4:5.5;
   visible=[];const groups={unknown:[],present:[],missing:[]};
   for(const name of active)for(const p of (byMunicipality.get(name)||[])){if(!bounds.contains([p.lat,p.lon]))continue;const s=state(p).status;if(s==="missing"&&$("hideMissing").checked)continue;const xy=map.latLngToContainerPoint([p.lat,p.lon]);groups[s].push([p,xy]);visible.push([p,xy]);}
@@ -47,7 +49,19 @@ function draw(){
 function redraw(){if(!redrawPending){redrawPending=true;requestAnimationFrame(draw)}}
 map.on("move zoom resize",redraw);
 map.on("click",ev=>{let nearest=null,best=14*14;for(const [p,xy] of visible){const d=(ev.containerPoint.x-xy.x)**2+(ev.containerPoint.y-xy.y)**2;if(d<best){best=d;nearest=p}}if(nearest)choose(nearest)});
-function choose(p){selected=p;$("panel").hidden=false;$("pointTitle").textContent=p.nummer;const s=state(p);$("details").textContent=p.gemeinde.replace("_"," – ")+" · E "+p.e+" / N "+p.n+" · H "+(p.h??"–")+" · "+names[s.status]+(p.duplicate?" · ACHTUNG: Punktnummer mehrfach vorhanden, Koordinaten prüfen":"")+(s.checked_at?" · "+new Date(s.checked_at).toLocaleString("de-CH"):"");$("present").disabled=!role;$("missing").disabled=!role;$("reset").hidden=role!=="admin";redraw()}
+function choose(p){
+  selected=p;$("panel").hidden=false;$("pointTitle").textContent=p.nummer;
+  const st=state(p);$("pointMunicipality").textContent=p.gemeinde.replace("_"," – ");$("pointState").textContent=names[st.status];$("pointState").style.color=colors[st.status];
+  $("details").replaceChildren();
+  for(const [label,value] of [["Ost (LV95)",p.e],["Nord (LV95)",p.n],["Höhe",p.h==null?"–":p.h+" m"],["Punktcode",p.code],["Letzte Kontrolle",st.checked_at?new Date(st.checked_at).toLocaleString("de-CH"):"–"]]){
+    const cell=document.createElement("div"),k=document.createElement("small"),v=document.createElement("strong");k.textContent=label;v.textContent=value;cell.append(k,v);$("details").append(cell);
+  }
+  $("duplicateWarning").hidden=!p.duplicate;
+  $("present").disabled=!role;$("missing").disabled=!role;$("reset").hidden=role!=="admin";
+  $("editHint").hidden=!!role;$("editHint").textContent=db?"Zum Melden anmelden.":"Kontrollmeldungen noch nicht freigeschaltet (Datenbank fehlt).";$("editLogin").hidden=!db||!!role;
+  redraw();
+}
+$("editLogin").onclick=()=>{$("login").hidden=false;$("email").focus()};
 let byMunicipality=new Map();
 function rebuild(){
   base=[...loaded.values()].flat();
@@ -64,7 +78,7 @@ async function loadMunicipality(name){
   if(loading.has(name))return loading.get(name);
   const m=manifest.find(m=>m.name===name);
   if(!m){loaded.set(name,[]);rebuild();return}
-  const task=(async()=>{const res=await fetch(m.path,{cache:"no-cache"});if(!res.ok)throw Error(name+": HTTP "+res.status);const rows=await res.json();loaded.set(name,rows);rebuild()})();
+  const task=(async()=>{const res=await fetch(m.path);if(!res.ok)throw Error(name+": HTTP "+res.status);const rows=await res.json();loaded.set(name,rows);rebuild()})();
   loading.set(name,task);
   try{await task}finally{loading.delete(name)}
 }
@@ -142,7 +156,7 @@ function runSearch(){
         const data=await res.json();if(seq!==searchSeq)return;
         const results=(data.results||[]).map(x=>x.attrs).filter(x=>Number.isFinite(Number(x.lat))&&Number.isFinite(Number(x.lon))&&Number(x.lat)>40&&Number(x.lat)<50&&Number(x.lon)>4&&Number(x.lon)<12);
         if(results.length){section(mode==="parcel"?"Parzellen":"GeoAdmin – Orte, Adressen und Parzellen");
-          for(const x of results){const parsed=new DOMParser().parseFromString(String(x.label||x.detail||"Suchtreffer"),"text/html");const label=parsed.body.textContent||"Suchtreffer";addResult((x.origin==="parcel"?"Parzelle · ":"")+label,()=>{selected=null;$("panel").hidden=true;const pos=[Number(x.lat),Number(x.lon)];if(placeMarker)placeMarker.remove();placeMarker=L.circleMarker(pos,{radius:10,color:"#c88700",weight:3,fillOpacity:.12}).addTo(map);const tooltip=document.createElement("span");tooltip.textContent=label;placeMarker.bindTooltip(tooltip).openTooltip();map.setView(pos,x.origin==="parcel"?18:15);if(x.origin==="parcel"){$("avToggle").checked=true;av.addTo(map)}say(label)})}
+          for(const x of results){const parsed=new DOMParser().parseFromString(String(x.label||x.detail||"Suchtreffer"),"text/html");const label=parsed.body.textContent||"Suchtreffer";addResult((x.origin==="parcel"?"Parzelle · ":"")+label,()=>{selected=null;$("panel").hidden=true;const pos=[Number(x.lat),Number(x.lon)];if(placeMarker)placeMarker.remove();placeMarker=L.circleMarker(pos,{radius:10,color:"#c88700",weight:3,fillOpacity:.12}).addTo(map);const tooltip=document.createElement("span");tooltip.textContent=label;placeMarker.bindTooltip(tooltip).openTooltip();map.setView(pos,x.origin==="parcel"?18:15);if(x.origin==="parcel"){$("avToggle").checked=true;syncAV()}say(label)})}
         }
       }
     }catch(e){if(seq===searchSeq&&e.name!=="AbortError"){const p=document.createElement("p");p.textContent=e.message;el.append(p)}}finally{if(seq===searchSeq){pending.remove();if(!el.childElementCount)el.textContent="Keine Treffer – bei Parzellen Gemeinde und Nummer eingeben."}}
@@ -157,7 +171,7 @@ async function refresh(){if(!role)return;const [imports,reports]=await Promise.a
 async function prepareExport(){say("Alle Gemeinden für Export laden …");await loadMany(manifest.map(m=>m.name));await refresh();}
 function authUi(){const yes=!!role;$("account").textContent=yes?"Konto":"Anmelden";$("admin").hidden=role!=="admin";$("logout").hidden=!yes;$("loginForm").hidden=yes;$("notice").textContent=yes?"Gemeinsamer Kontrollstand · "+(role==="admin"?"Administration":"Mitarbeiter"):"Nur Ansicht – für Kontrollmeldungen anmelden.";if(selected)choose(selected)}
 async function session(){const {data,error}=await db.auth.getUser();if(error||!data.user){role=null;states.clear();imported=[];rebuild();municipalities();authUi();return}const a=await db.from("fp_members").select("role").eq("user_id",data.user.id).maybeSingle();if(a.error)throw a.error;role=a.data?.role||null;if(!role){states.clear();imported=[];rebuild();municipalities();authUi();say("Dieses Konto ist noch nicht freigeschaltet.");return}await refresh();authUi();$("login").hidden=true;}
-$("account").onclick=()=>{$("login").hidden=!$("login").hidden};
+$("account").onclick=()=>{if(!db){say("Anmeldung noch nicht eingerichtet. Die Karte ist im Ansichtsmodus.");return}$("login").hidden=!$("login").hidden};
 $("loginForm").onsubmit=async e=>{e.preventDefault();if(!db)return say("Datenbank noch nicht eingerichtet.");try{const {error}=await db.auth.signInWithPassword({email:$("email").value,password:$("password").value});if(error)throw error;$("password").value="";await session();say("")}catch(err){say(err.message)}};
 $("logout").onclick=async()=>{await db.auth.signOut();await session();$("login").hidden=true;};
 async function report(s){if(!db||!role||!selected)return;const p=selected;if(s==="missing"&&!confirm("Ist die Versicherung nachweislich nicht mehr vorhanden?"))return;for(const id of ["present","missing","reset"])$(id).disabled=true;try{const {error}=await db.rpc("fp_report",{p_key:revision(p),p_status:s});if(error)throw error;await refresh();say("Meldung gespeichert: "+p.nummer+" · "+names[s])}catch(err){say("Nicht gespeichert / bitte prüfen: "+err.message)}finally{if(selected)choose(selected);$("reset").disabled=false}}
@@ -171,5 +185,5 @@ $("civil").onclick=async()=>{if(!adminOnly())return;try{await prepareExport();co
 $("dxf").onclick=async()=>{if(!adminOnly())return;try{await prepareExport();const layers={unknown:["FP_UNKONTROLLIERT",5],present:["FP_VORHANDEN",3],missing:["FP_NICHT_VORHANDEN",1]};const a=[];const put=(...v)=>a.push(...v);put(0,"SECTION",2,"HEADER",9,"$ACADVER",1,"AC1009",0,"ENDSEC",0,"SECTION",2,"TABLES",0,"TABLE",2,"LAYER",70,3);for(const [l,c] of Object.values(layers))put(0,"LAYER",2,l,70,0,62,c,6,"CONTINUOUS");put(0,"ENDTAB",0,"ENDSEC",0,"SECTION",2,"ENTITIES");for(const p of points){if(p.h==null)continue;const l=layers[state(p).status][0];put(0,"POINT",8,l,10,p.e,20,p.n,30,p.h,0,"TEXT",8,l,10,p.e,20,p.n,30,p.h,40,.5,1,p.nummer)}put(0,"ENDSEC",0,"EOF");download("Fixpunkte_Wallis.dxf",a.join("\r\n")+"\r\n");say("DXF: LV95, Punkte ohne Höhe ausgelassen; Höhenbezug vor Vermessung prüfen.")}catch(e){say(e.message)}};
 $("history").onclick=async()=>{if(!adminOnly())return;try{const rows=await allRows("fp_history",["id"]);download("Kontrollverlauf.csv","\ufeff"+csv([["Gemeinde","Punktnummer","E","N","H","Code","Zustand","Datum","Mitarbeiter-ID"],...rows.map(r=>[...JSON.parse(r.point_key),names[r.status],r.checked_at,r.reported_by])]),"text/csv;charset=utf-8")}catch(e){say(e.message)}};
 $("import").onclick=async()=>{if(!adminOnly())return;const files=[...$("files").files];if(!files.length)return say("Bitte TXT-Dateien wählen.");$("import").disabled=true;let saved=0;try{const rows=new Map();for(const f of files){const gemeinde=f.name.replace(/\.txt$/i,"");if(!/^[0-9]{4}_.+/.test(gemeinde)||gemeinde.length>150)throw Error("Dateiname muss mit Gemeindenummer_ beginnen: "+f.name);await loadMunicipality(gemeinde);let bytes=await f.arrayBuffer(),txt;try{txt=new TextDecoder("utf-8",{fatal:true}).decode(bytes)}catch{txt=new TextDecoder("windows-1252").decode(bytes)}for(const [i,line] of txt.split(/\r?\n/).entries()){if(!line.trim())continue;const a=line.split(",").map(x=>x.trim());const [nummer,e,n,h,code]=a;if(a.length!==5||!/^\d{1,30}$/.test(nummer)||!e||!n||!(Number(e)>=2400000&&Number(e)<=2900000&&Number(n)>=1000000&&Number(n)<=1400000)|| (h!==""&&!(Number(h)>=-1000&&Number(h)<=10000))||code.length>30)throw Error(f.name+" Zeile "+(i+1)+": ungültig");const p={gemeinde,nummer,e:Number(e),n:Number(n),h:h===""?null:Number(h),code};const k=ident(p);if(base.some(b=>b.duplicate&&ident(b)===k))throw Error("Mehrdeutige Originalpunktnummer – vor Import fachlich klären: "+k);if(rows.has(k))throw Error("Doppelter Punkt: "+k);rows.set(k,p)}}if(!rows.size)return say("Keine Punkte in den Dateien.");if(!confirm(rows.size+" Punkte importieren oder aktualisieren? Bestehende Punkte werden nicht gelöscht."))return;const list=[...rows.values()];for(let i=0;i<list.length;i+=250){const part=list.slice(i,i+250);const {error}=await db.from("fp_imports").upsert(part,{onConflict:"gemeinde,nummer"});if(error)throw error;saved+=part.length}await refresh();say(saved+" Punkte importiert. Neue oder geänderte Punkte sind unkontrolliert.")}catch(e){say("Import: "+saved+" gespeichert; "+e.message)}finally{$("import").disabled=false}};
-async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(window.FP_CONFIG?.url&&window.FP_CONFIG?.key){db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await session();window.addEventListener("focus",()=>{if(role)refresh().catch(e=>say(e.message))});setInterval(()=>{if(role&&!document.hidden)refresh().catch(e=>say(e.message))},60000)}else{$("notice").textContent="Gemeinde auswählen, um Fixpunkte zu laden. Kontrollmeldungen noch nicht freigeschaltet."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
+async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(window.FP_CONFIG?.url&&window.FP_CONFIG?.key){await new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js";script.onload=resolve;script.onerror=()=>reject(Error("Anmeldedienst konnte nicht geladen werden"));document.head.append(script)});db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await session();window.addEventListener("focus",()=>{if(role)refresh().catch(e=>say(e.message))});setInterval(()=>{if(role&&!document.hidden)refresh().catch(e=>say(e.message))},60000)}else{$("notice").textContent="Ansichtsmodus · Gemeinde wählen oder Fixpunkt suchen. Gemeinsame Meldungen noch nicht eingerichtet."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
 init();
