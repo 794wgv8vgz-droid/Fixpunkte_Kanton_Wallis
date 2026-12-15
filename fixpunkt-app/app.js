@@ -4,6 +4,9 @@ const colors={unknown:"#2563eb",present:"#15803d",missing:"#c52222"};
 const names={unknown:"Unkontrolliert",present:"Vorhanden",missing:"Nicht mehr vorhanden"};
 let base=[],points=[],states=new Map(),active=new Set(),selected=null,role=null,db=null,gpsMarker=null;
 let manifest=[],loaded=new Map(),loading=new Map(),imported=[],searchIndex=null;
+const localMode=!(window.FP_CONFIG?.url&&window.FP_CONFIG?.key), localKey="fp-wallis-local-v1";
+function readLocal(){try{const rows=JSON.parse(localStorage.getItem(localKey)||"[]");return new Map(rows.filter(x=>Array.isArray(x)&&x.length===2&&["present","missing","unknown"].includes(x[1]?.status)))}catch(e){say("Lokale Kontrollmeldungen konnten nicht gelesen werden.");return new Map()}}
+if(localMode)states=readLocal();
 const ident=p=>JSON.stringify([p.gemeinde,p.nummer]);
 const revision=p=>JSON.stringify([p.gemeinde,p.nummer,Number(p.e).toFixed(3),Number(p.n).toFixed(3),p.h==null?"":Number(p.h).toFixed(3),String(p.code)]);
 const state=p=>states.get(revision(p))||{status:"unknown",checked_at:null};
@@ -75,8 +78,8 @@ function choose(p){
     const cell=document.createElement("div"),k=document.createElement("small"),v=document.createElement("strong");k.textContent=label;v.textContent=value;cell.append(k,v);$("details").append(cell);
   }
   $("duplicateWarning").hidden=!p.duplicate;
-  $("present").disabled=!role;$("missing").disabled=!role;$("reset").hidden=role!=="admin";
-  $("editHint").hidden=!!role;$("editHint").textContent=db?"Zum Melden anmelden.":"Kontrollmeldungen noch nicht freigeschaltet (Datenbank fehlt).";$("editLogin").hidden=!db||!!role;
+  $("present").disabled=!localMode&&!role;$("missing").disabled=!localMode&&!role;$("reset").hidden=role!=="admin"&&!localMode;
+  $("editHint").hidden=!!role&&!localMode;$("editHint").textContent=localMode?"Meldungen werden nur auf diesem Gerät gespeichert.": "Gemeinsame Speicherung erfordert eine freigeschaltete Verbindung.";$("editLogin").hidden=true;
   redraw();
 }
 $("editLogin").onclick=()=>{$("login").hidden=false;$("email").focus()};
@@ -116,29 +119,45 @@ $("all").onclick=async()=>{if(!confirm("Alle Gemeinden laden? Auf dem TDC oder H
 $("none").onclick=()=>{active.clear();selected=null;$("panel").hidden=true;municipalities()};$("hideMissing").onchange=redraw;
 $("toggleFilters").onclick=()=>{$("filters").hidden=!$("filters").hidden;$("toggleFilters").setAttribute("aria-expanded",String(!$("filters").hidden));requestAnimationFrame(()=>map.invalidateSize())};$("print").onclick=()=>openPrint();
 L.control.scale({imperial:false,position:"bottomleft"}).addTo(map);
-let savedPrintView=null,printPageStyle=null;
-function printLayout(){
-  const formats={A5:[148,210],A4:[210,297],A3:[297,420],A2:[420,594],A1:[594,841],A0:[841,1189]};
-  const [short,long]=formats[$("paper").value]||formats.A4,landscape=$("orientation").value==="landscape";
-  const margin=Number($("printMargin").value),plain=$("printLayout").value==="map";
-  const w=(landscape?long:short)-2*margin-2,h=(landscape?short:long)-2*margin-(plain?8:32);
-  $("printHeading").hidden=plain;$("printFooter").hidden=plain;$("legend").hidden=!$("printLegend").checked;
-  $("printNorthArrow").hidden=!$("printNorth").checked;
-  $("printTitleText").textContent=$("printTitle").value.trim()||"Fixpunktplan Wallis";
-  $("printSheetSize").textContent=w+" × "+h+" mm Kartenfläche";
-  document.body.style.setProperty("--paper-width",w+"mm");
-  document.body.style.setProperty("--map-height",h+"mm");
-  if(!printPageStyle){printPageStyle=document.createElement("style");document.head.append(printPageStyle)}
-  printPageStyle.textContent="@page {size: "+$("paper").value+" "+$("orientation").value+"; margin: "+margin+"mm;}";
-  requestAnimationFrame(()=>{map.invalidateSize({pan:false});const scale=Number($("printScale").value==="custom"?$("customScale").value:$("printScale").value);if(scale>=100&&scale<=1000000){const lat=map.getCenter().lat*Math.PI/180;const resolution=scale*.0254/96;const z=Math.log2(156543.03392804097*Math.cos(lat)/resolution);map.setZoom(Math.max(0,Math.min(21,z)),{animate:false})}redraw();updatePrintMeta()});
+let savedPrintView=null,printPageStyle=null,printFrame=0;
+const printFormats={A5:[148,210],A4:[210,297],A3:[297,420],A2:[420,594],A1:[594,841],A0:[841,1189]};
+function selectedScale(){return Number($("printScale").value==="custom"?$("customScale").value:$("printScale").value)}
+function syncPrintZoom(){
+ const scale=selectedScale(),fixed=scale>=100&&scale<=1000000;
+ for(const k of ["scrollWheelZoom","doubleClickZoom","touchZoom","boxZoom"]){if(map[k]){if(fixed)map[k].disable();else map[k].enable()}}
+ const zoom=map.zoomControl?.getContainer();if(zoom)zoom.style.display=fixed?"none":"";
 }
-function updatePrintMeta(){if(!savedPrintView)return;const center=map.getCenter(),size=map.getSize();const left=map.containerPointToLatLng([0,size.y/2]),right=map.containerPointToLatLng([size.x,size.y/2]);const scale=map.distance(left,right)/(size.x*.0254/96);$("printMeta").textContent="ca. 1:"+Math.round(scale)+" · "+new Date().toLocaleDateString("de-CH")}
-function openPrint(){if(savedPrintView)return;savedPrintView={center:map.getCenter(),zoom:map.getZoom()};$("results").hidden=true;$("printOptions").hidden=false;$("printHeading").hidden=false;document.body.classList.add("printMode");printLayout()}
+function printLayout(){
+ if(!savedPrintView)return;
+ const [short,long]=printFormats[$("paper").value]||printFormats.A4,landscape=$("orientation").value==="landscape";
+ const margin=Number($("printMargin").value),plain=$("printLayout").value==="map";
+ const w=(landscape?long:short)-2*margin-2,h=(landscape?short:long)-2*margin-(plain?12:37);
+ $("printHeading").hidden=plain;$("printFooter").hidden=plain;$("legend").hidden=!$("printLegend").checked;
+ $("printNorthArrow").hidden=!$("printNorth").checked;
+ $("printTitleText").textContent=$("printTitle").value.trim()||"Fixpunktplan Wallis";
+ $("printProjectText").textContent=$("printProject").value.trim();
+ $("printSheetSize").textContent=$("paper").value+" · "+(landscape?"Querformat":"Hochformat")+" · "+w+" × "+h+" mm Kartenfläche";
+ document.body.style.setProperty("--paper-width",w+"mm");document.body.style.setProperty("--map-height",h+"mm");
+ if(!printPageStyle){printPageStyle=document.createElement("style");document.head.append(printPageStyle)}
+ printPageStyle.textContent="@page {size: "+$("paper").value+" "+$("orientation").value+"; margin: "+margin+"mm;}";
+ cancelAnimationFrame(printFrame);
+ const center=map.getCenter();
+ printFrame=requestAnimationFrame(()=>{if(!savedPrintView)return;map.invalidateSize({pan:false});const scale=selectedScale();let z=map.getZoom();if(scale>=100&&scale<=1000000){const lat=center.lat*Math.PI/180;const resolution=scale*.0254/96;z=Math.max(0,Math.min(21,Math.log2(156543.03392804097*Math.cos(lat)/resolution)))}map.setView(center,z,{animate:false});syncPrintZoom();redraw();updatePrintMeta()});
+}
+function updatePrintMeta(){if(!savedPrintView)return;const size=map.getSize();if(!size.x)return;const left=map.containerPointToLatLng([0,size.y/2]),right=map.containerPointToLatLng([size.x,size.y/2]);const scale=map.distance(left,right)/(size.x*.0254/96);$("printMeta").textContent="ca. 1:"+Math.round(scale).toLocaleString("de-CH")+" · "+new Date().toLocaleDateString("de-CH");$("printScaleActual").textContent="Aktueller Massstab ca. 1:"+Math.round(scale).toLocaleString("de-CH")}
+function openPrint(){
+ if(savedPrintView)return;
+ savedPrintView={center:map.getCenter(),zoom:map.getZoom(),handlers:Object.fromEntries(["scrollWheelZoom","doubleClickZoom","touchZoom","boxZoom"].map(k=>[k,map[k]?.enabled()]))};
+ $("results").hidden=true;$("printOptions").hidden=false;$("printHeading").hidden=false;
+ $("workspace").prepend($("printOptions"));document.body.classList.add("printMode");printLayout();
+}
 for(const id of ["paper","orientation","printMargin","printLayout","printLegend","printNorth","printLabels"])$(id).onchange=printLayout;
 $("printScale").onchange=()=>{$("customScaleWrap").hidden=$("printScale").value!=="custom";printLayout()};
-$("customScale").onchange=printLayout;$("printTitle").oninput=()=>{$("printTitleText").textContent=$("printTitle").value||"Fixpunktplan Wallis"};
-$("printClose").onclick=()=>{if(!savedPrintView)return;const v=savedPrintView;savedPrintView=null;document.body.classList.remove("printMode");$("printOptions").hidden=true;$("printHeading").hidden=true;$("printFooter").hidden=true;$("printNorthArrow").hidden=true;$("legend").hidden=false;if(printPageStyle)printPageStyle.textContent="";requestAnimationFrame(()=>{map.invalidateSize({pan:false});map.setView(v.center,v.zoom,{animate:false});redraw()})};
-$("printNow").onclick=()=>{const layers=[sat,land,av].filter(l=>map.hasLayer(l));if(layers.some(l=>l.isLoading())){say("Kartendaten laden noch. Bitte Druck erst nach vollständiger Darstellung starten.");$("printFeedback").textContent="Kartendaten werden noch geladen. Bitte nochmals drucken, wenn die Karte vollständig ist.";return}if($("printScale").value==="custom"&&!(Number($("customScale").value)>=100&&Number($("customScale").value)<=1000000)){ $("printFeedback").textContent="Gültigen Massstab zwischen 1:100 und 1:1’000’000 eingeben.";return} $("printFeedback").textContent="";updatePrintMeta();draw();window.print()};
+$("customScale").onchange=printLayout;
+$("printTitle").oninput=()=>{$("printTitleText").textContent=$("printTitle").value||"Fixpunktplan Wallis"};
+$("printProject").oninput=()=>{$("printProjectText").textContent=$("printProject").value};
+$("printClose").onclick=()=>{if(!savedPrintView)return;const v=savedPrintView;savedPrintView=null;cancelAnimationFrame(printFrame);document.body.classList.remove("printMode");$("printOptions").hidden=true;$("notice").before($("printOptions"));$("printHeading").hidden=true;$("printFooter").hidden=true;$("printNorthArrow").hidden=true;$("legend").hidden=false;if(printPageStyle)printPageStyle.textContent="";for(const [k,on] of Object.entries(v.handlers))if(map[k])on?map[k].enable():map[k].disable();if(map.zoomControl)map.zoomControl.getContainer().style.display="";requestAnimationFrame(()=>{map.invalidateSize({pan:false});map.setView(v.center,v.zoom,{animate:false});redraw()})};
+$("printNow").onclick=()=>{const layers=[sat,land,av].filter(l=>map.hasLayer(l));if(layers.some(l=>l.isLoading())||[...active].some(n=>loading.has(n))){$("printFeedback").textContent="Kartendaten werden noch geladen. Bitte erst nach vollständiger Darstellung drucken.";return}if($("printScale").value==="custom"&&!(selectedScale()>=100&&selectedScale()<=1000000)){ $("printFeedback").textContent="Gültigen Massstab zwischen 1:100 und 1:1’000’000 eingeben.";return} $("printFeedback").textContent="";updatePrintMeta();draw();window.print()};
 map.on("moveend zoomend",updatePrintMeta);
 
 $("gps").onclick=()=>{if(!navigator.geolocation)return say("GPS nicht verfügbar");navigator.geolocation.getCurrentPosition(p=>{const pos=[p.coords.latitude,p.coords.longitude];if(gpsMarker)gpsMarker.remove();gpsMarker=L.circleMarker(pos,{radius:8,color:"#fff",fillColor:"#0084ff",fillOpacity:1}).addTo(map).bindTooltip("Dein Standort");map.setView(pos,16)},e=>say("Standort nicht verfügbar. Bitte Standortzugriff im Browser erlauben: "+e.message),{enableHighAccuracy:true,timeout:15000})};
@@ -199,7 +218,7 @@ async function session(){const {data,error}=await db.auth.getUser();if(error||!d
 $("account").onclick=()=>{if(!db){say("Anmeldung noch nicht eingerichtet. Die Karte ist im Ansichtsmodus.");return}$("login").hidden=!$("login").hidden};
 $("loginForm").onsubmit=async e=>{e.preventDefault();if(!db)return say("Datenbank noch nicht eingerichtet.");try{const {error}=await db.auth.signInWithPassword({email:$("email").value,password:$("password").value});if(error)throw error;$("password").value="";await session();say("")}catch(err){say(err.message)}};
 $("logout").onclick=async()=>{await db.auth.signOut();await session();$("login").hidden=true;};
-async function report(s){if(!db||!role||!selected)return;const p=selected;if(s==="missing"&&!confirm("Ist die Versicherung nachweislich nicht mehr vorhanden?"))return;for(const id of ["present","missing","reset"])$(id).disabled=true;try{const {error}=await db.rpc("fp_report",{p_key:revision(p),p_status:s});if(error)throw error;await refresh();say("Meldung gespeichert: "+p.nummer+" · "+names[s])}catch(err){say("Nicht gespeichert / bitte prüfen: "+err.message)}finally{if(selected)choose(selected);$("reset").disabled=false}}
+async function report(s){if(!selected)return;const p=selected;if(localMode){if(s==="missing"&&!confirm("Ist die Versicherung nachweislich nicht mehr vorhanden?"))return;try{const next=readLocal();next.set(revision(p),{status:s,checked_at:new Date().toISOString()});localStorage.setItem(localKey,JSON.stringify([...next]));states=next;choose(p);say("Lokal gespeichert: "+p.nummer+" · "+names[s]);}catch(e){say("Nicht gespeichert: "+e.message)}return}if(!db||!role)return;if(s==="missing"&&!confirm("Ist die Versicherung nachweislich nicht mehr vorhanden?"))return;for(const id of ["present","missing","reset"])$(id).disabled=true;try{const {error}=await db.rpc("fp_report",{p_key:revision(p),p_status:s});if(error)throw error;await refresh();say("Meldung gespeichert: "+p.nummer+" · "+names[s])}catch(err){say("Nicht gespeichert / bitte prüfen: "+err.message)}finally{if(selected)choose(selected);$("reset").disabled=false}}
 $("present").onclick=()=>report("present");$("missing").onclick=()=>report("missing");$("reset").onclick=()=>report("unknown");
 function download(name,content,type="text/plain"){const a=document.createElement("a"),u=URL.createObjectURL(new Blob([content],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 function cell(v){let s=String(v??"");if(/^[=+@]/.test(s)||(/^-/ .test(s)&&!/^-[0-9.]+$/.test(s)))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
@@ -210,5 +229,8 @@ $("civil").onclick=async()=>{if(!adminOnly())return;try{await prepareExport();co
 $("dxf").onclick=async()=>{if(!adminOnly())return;try{await prepareExport();const layers={unknown:["FP_UNKONTROLLIERT",5],present:["FP_VORHANDEN",3],missing:["FP_NICHT_VORHANDEN",1]};const a=[];const put=(...v)=>a.push(...v);put(0,"SECTION",2,"HEADER",9,"$ACADVER",1,"AC1009",0,"ENDSEC",0,"SECTION",2,"TABLES",0,"TABLE",2,"LAYER",70,3);for(const [l,c] of Object.values(layers))put(0,"LAYER",2,l,70,0,62,c,6,"CONTINUOUS");put(0,"ENDTAB",0,"ENDSEC",0,"SECTION",2,"ENTITIES");for(const p of points){if(p.h==null)continue;const l=layers[state(p).status][0];put(0,"POINT",8,l,10,p.e,20,p.n,30,p.h,0,"TEXT",8,l,10,p.e,20,p.n,30,p.h,40,.5,1,p.nummer)}put(0,"ENDSEC",0,"EOF");download("Fixpunkte_Wallis.dxf",a.join("\r\n")+"\r\n");say("DXF: LV95, Punkte ohne Höhe ausgelassen; Höhenbezug vor Vermessung prüfen.")}catch(e){say(e.message)}};
 $("history").onclick=async()=>{if(!adminOnly())return;try{const rows=await allRows("fp_history",["id"]);download("Kontrollverlauf.csv","\ufeff"+csv([["Gemeinde","Punktnummer","E","N","H","Code","Zustand","Datum","Mitarbeiter-ID"],...rows.map(r=>[...JSON.parse(r.point_key),names[r.status],r.checked_at,r.reported_by])]),"text/csv;charset=utf-8")}catch(e){say(e.message)}};
 $("import").onclick=async()=>{if(!adminOnly())return;const files=[...$("files").files];if(!files.length)return say("Bitte TXT-Dateien wählen.");$("import").disabled=true;let saved=0;try{const rows=new Map();for(const f of files){const gemeinde=f.name.replace(/\.txt$/i,"");if(!/^[0-9]{4}_.+/.test(gemeinde)||gemeinde.length>150)throw Error("Dateiname muss mit Gemeindenummer_ beginnen: "+f.name);await loadMunicipality(gemeinde);let bytes=await f.arrayBuffer(),txt;try{txt=new TextDecoder("utf-8",{fatal:true}).decode(bytes)}catch{txt=new TextDecoder("windows-1252").decode(bytes)}for(const [i,line] of txt.split(/\r?\n/).entries()){if(!line.trim())continue;const a=line.split(",").map(x=>x.trim());const [nummer,e,n,h,code]=a;if(a.length!==5||!/^\d{1,30}$/.test(nummer)||!e||!n||!(Number(e)>=2400000&&Number(e)<=2900000&&Number(n)>=1000000&&Number(n)<=1400000)|| (h!==""&&!(Number(h)>=-1000&&Number(h)<=10000))||code.length>30)throw Error(f.name+" Zeile "+(i+1)+": ungültig");const p={gemeinde,nummer,e:Number(e),n:Number(n),h:h===""?null:Number(h),code};const k=ident(p);if(base.some(b=>b.duplicate&&ident(b)===k))throw Error("Mehrdeutige Originalpunktnummer – vor Import fachlich klären: "+k);if(rows.has(k))throw Error("Doppelter Punkt: "+k);rows.set(k,p)}}if(!rows.size)return say("Keine Punkte in den Dateien.");if(!confirm(rows.size+" Punkte importieren oder aktualisieren? Bestehende Punkte werden nicht gelöscht."))return;const list=[...rows.values()];for(let i=0;i<list.length;i+=250){const part=list.slice(i,i+250);const {error}=await db.from("fp_imports").upsert(part,{onConflict:"gemeinde,nummer"});if(error)throw error;saved+=part.length}await refresh();say(saved+" Punkte importiert. Neue oder geänderte Punkte sind unkontrolliert.")}catch(e){say("Import: "+saved+" gespeichert; "+e.message)}finally{$("import").disabled=false}};
-async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(window.FP_CONFIG?.url&&window.FP_CONFIG?.key){await new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js";script.onload=resolve;script.onerror=()=>reject(Error("Anmeldedienst konnte nicht geladen werden"));document.head.append(script)});db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await session();window.addEventListener("focus",()=>{if(role)refresh().catch(e=>say(e.message))});setInterval(()=>{if(role&&!document.hidden)refresh().catch(e=>say(e.message))},60000)}else{$("notice").textContent="Ansichtsmodus · Gemeinde wählen oder Fixpunkt suchen. Gemeinsame Meldungen noch nicht eingerichtet."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
+async function init(){try{const res=await fetch("manifest.json",{cache:"no-cache"});if(!res.ok)throw Error("Gemeindeliste nicht verfügbar (HTTP "+res.status+"). Bitte Seite neu laden.");manifest=await res.json();municipalities();if(window.FP_CONFIG?.url&&window.FP_CONFIG?.key){await new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js";script.onload=resolve;script.onerror=()=>reject(Error("Anmeldedienst konnte nicht geladen werden"));document.head.append(script)});db=supabase.createClient(FP_CONFIG.url,FP_CONFIG.key);await session();window.addEventListener("focus",()=>{if(role)refresh().catch(e=>say(e.message))});setInterval(()=>{if(role&&!document.hidden)refresh().catch(e=>say(e.message))},60000)}else{$("notice").textContent="Gemeinde wählen oder Fixpunkt suchen · Meldungen werden lokal auf diesem Gerät gespeichert."}redraw()}catch(e){$("notice").textContent="Fehler: "+e.message}}
+$("localExport").hidden=!localMode;
+$("localExport").onclick=()=>{const rows=[...readLocal()].map(([k,v])=>[...JSON.parse(k),names[v.status],v.checked_at]);download("Fixpunktmeldungen_lokal.csv","\ufeff"+csv([["Gemeinde","Punktnummer","E_LV95","N_LV95","Hoehe","Code","Zustand","Kontrolldatum"],...rows]),"text/csv;charset=utf-8")};
+window.addEventListener("storage",e=>{if(localMode&&e.key===localKey){states=readLocal();if(selected)choose(selected);redraw()}});
 init();
