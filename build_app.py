@@ -48,3 +48,20 @@ for i,(name,group) in enumerate(sorted(groups.items())):
 # Compact search index, requested only when searching a point number.
 (dest/'suche.json').write_text(json.dumps([[p['nummer'],p['gemeinde']] for p in points],ensure_ascii=False,separators=(',',':')),encoding='utf-8')
 print(f'Fixpunkt-App: {len(points)} Punkte; {duplicates} identische Dubletten; {conflicts} Einträge mit mehrdeutiger Punktnummer')
+
+# Fingerprinted JavaScript: HTML and export logic always belong to the same release.
+import re
+script=dest/'app.js'
+fingerprint=hashlib.sha256(script.read_bytes()).hexdigest()[:16]
+asset=f'app-{fingerprint}.js'
+shutil.copyfile(script,dest/asset)
+index=dest/'index.html'
+html=index.read_text(encoding='utf-8')
+html,n=re.subn(r'src="app\.js(?:\?v=[^"]*)?"',f'src="{asset}"',html)
+if n != 1:
+    raise ValueError('App script reference not found or ambiguous')
+html=html.replace('Feldkontrolle</small>','Feldkontrolle · V9.1</small>')
+index.write_text(html,encoding='utf-8')
+# A new entry URL bypasses previously cached HTML; local browser data stays on the same origin.
+(dest/'start.html').write_text(html,encoding='utf-8')
+print(f'App entry: start.html; asset: {asset}')
