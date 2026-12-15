@@ -7,7 +7,7 @@ let manifest=[],loaded=new Map(),loading=new Map(),imported=[],searchIndex=null;
 const ident=p=>JSON.stringify([p.gemeinde,p.nummer]);
 const revision=p=>JSON.stringify([p.gemeinde,p.nummer,Number(p.e).toFixed(3),Number(p.n).toFixed(3),p.h==null?"":Number(p.h).toFixed(3),String(p.code)]);
 const state=p=>states.get(revision(p))||{status:"unknown",checked_at:null};
-const map=L.map("map",{maxZoom:21,preferCanvas:true}).setView([46.28,7.85],10);
+const map=L.map("map",{maxZoom:21,zoomSnap:0,preferCanvas:true}).setView([46.28,7.85],10);
 const tile=id=>L.tileLayer("https://wmts.geo.admin.ch/1.0.0/"+id+"/default/current/3857/{z}/{x}/{y}.jpeg",{maxNativeZoom:18,maxZoom:21,attribution:"© swisstopo"});
 const sat=tile("ch.swisstopo.swissimage").addTo(map), land=tile("ch.swisstopo.pixelkarte-farbe");
 const av=L.tileLayer.wms("https://wms.geo.admin.ch/",{layers:"ch.swisstopo-vd.amtliche-vermessung",format:"image/png",transparent:true,version:"1.3.0",opacity:.32,maxZoom:21,attribution:"© Amtliche Vermessung / swisstopo"}).addTo(map);
@@ -82,27 +82,75 @@ function municipalities(){
 }
 $("all").onclick=async()=>{if(!confirm("Alle Gemeinden laden? Auf dem TDC oder Handy kann das länger dauern."))return;const list=namesOfMunicipalities();for(const n of list)active.add(n);municipalities();try{await loadMany(list)}catch(e){say(e.message)}municipalities()};
 $("none").onclick=()=>{active.clear();selected=null;$("panel").hidden=true;municipalities()};$("hideMissing").onchange=redraw;
-$("toggleFilters").onclick=()=>{$("filters").hidden=!$("filters").hidden;$("toggleFilters").setAttribute("aria-expanded",String(!$("filters").hidden));requestAnimationFrame(()=>map.invalidateSize())};$("print").onclick=()=>window.print();
+$("toggleFilters").onclick=()=>{$("filters").hidden=!$("filters").hidden;$("toggleFilters").setAttribute("aria-expanded",String(!$("filters").hidden));requestAnimationFrame(()=>map.invalidateSize())};$("print").onclick=()=>openPrint();
+L.control.scale({imperial:false,position:"bottomleft"}).addTo(map);
+let savedPrintView=null,printPageStyle=null;
+function printLayout(){
+  const a3=$("paper").value==="A3",landscape=$("orientation").value==="landscape";
+  const short=a3?297:210,long=a3?420:297;
+  const w=(landscape?long:short)-22,h=(landscape?short:long)-46;
+  document.body.style.setProperty("--paper-width",w+"mm");
+  document.body.style.setProperty("--map-height",h+"mm");
+  if(!printPageStyle){printPageStyle=document.createElement("style");document.head.append(printPageStyle)}
+  printPageStyle.textContent="@page {size: "+$("paper").value+" "+$("orientation").value+"; margin: 10mm;}";
+  requestAnimationFrame(()=>{map.invalidateSize({pan:false});const scale=Number($("printScale").value);if(scale){const lat=map.getCenter().lat*Math.PI/180;const resolution=scale*.0254/96;const z=Math.log2(156543.03392804097*Math.cos(lat)/resolution);map.setZoom(Math.max(0,Math.min(21,z)),{animate:false})}redraw();updatePrintMeta()});
+}
+function updatePrintMeta(){if(!savedPrintView)return;const center=map.getCenter(),size=map.getSize();const left=map.containerPointToLatLng([0,size.y/2]),right=map.containerPointToLatLng([size.x,size.y/2]);const scale=map.distance(left,right)/(size.x*.0254/96);$("printMeta").textContent="ca. 1:"+Math.round(scale)+" · "+new Date().toLocaleDateString("de-CH")}
+function openPrint(){if(savedPrintView)return;savedPrintView={center:map.getCenter(),zoom:map.getZoom()};$("results").hidden=true;$("printOptions").hidden=false;$("printHeading").hidden=false;document.body.classList.add("printMode");printLayout()}
+$("paper").onchange=printLayout;$("orientation").onchange=printLayout;$("printScale").onchange=printLayout;
+$("printClose").onclick=()=>{if(!savedPrintView)return;const v=savedPrintView;savedPrintView=null;document.body.classList.remove("printMode");$("printOptions").hidden=true;$("printHeading").hidden=true;if(printPageStyle)printPageStyle.textContent="";requestAnimationFrame(()=>{map.invalidateSize({pan:false});map.setView(v.center,v.zoom,{animate:false});redraw()})};
+$("printNow").onclick=()=>{updatePrintMeta();draw();window.print()};
+map.on("moveend zoomend",updatePrintMeta);
+
 $("gps").onclick=()=>{if(!navigator.geolocation)return say("GPS nicht verfügbar");navigator.geolocation.getCurrentPosition(p=>{const pos=[p.coords.latitude,p.coords.longitude];if(gpsMarker)gpsMarker.remove();gpsMarker=L.circleMarker(pos,{radius:8,color:"#fff",fillColor:"#0084ff",fillOpacity:1}).addTo(map).bindTooltip("Dein Standort");map.setView(pos,16)},e=>say("Standort nicht verfügbar. Bitte Standortzugriff im Browser erlauben: "+e.message),{enableHighAccuracy:true,timeout:15000})};
-let searchSeq=0;
-$("search").oninput=async()=>{
-  const seq=++searchSeq,q=$("search").value.toLowerCase().trim(),el=$("results");el.replaceChildren();el.hidden=!q;if(!q)return;
-  const addResult=(label,action)=>{const b=document.createElement("button");b.textContent=label;b.onclick=action;el.append(b)};
-  try{
-    const matching=namesOfMunicipalities().filter(n=>n.toLowerCase().includes(q));
-    for(const name of matching.slice(0,20))addResult(name.replace("_"," – ")+" · Gemeinde öffnen",async()=>{await activate(name,true);const rows=byMunicipality.get(name)||[];if(rows.length)map.fitBounds(L.latLngBounds(rows.map(p=>[p.lat,p.lon])),{maxZoom:16});el.hidden=true});
-    if(/^\d{5,}$/.test(q)){
-      if(!searchIndex){el.textContent="Punktnummer wird gesucht …";const res=await fetch("suche.json",{cache:"no-cache"});if(!res.ok)throw Error("Suchindex nicht verfügbar");searchIndex=await res.json()}
-      if(seq!==searchSeq)return;el.replaceChildren();
-      const matched=searchIndex.filter(x=>x[0].startsWith(q));const ns=[...new Set(matched.map(x=>x[1]))].slice(0,12);
-      await loadMany(ns);if(seq!==searchSeq)return;
-      const found=points.filter(p=>p.nummer.startsWith(q));
-      for(const p of found.slice(0,30))addResult(p.nummer+" · "+p.gemeinde+(p.duplicate?" · E "+p.e+" / N "+p.n:"")+" · "+names[state(p).status],async()=>{await activate(p.gemeinde,true);$("hideMissing").checked=false;map.setView([p.lat,p.lon],18);choose(p);el.hidden=true});
-      if(found.length>30||new Set(matched.map(x=>x[1])).size>12){const t=document.createElement("p");t.textContent="Weitere Treffer – Punktnummer genauer eingeben.";el.append(t)}
-    }
-    if(!el.childElementCount)el.textContent="Keine Treffer";
-  }catch(e){if(seq===searchSeq)el.textContent=e.message}
-};
+let searchSeq=0,searchTimer=null,searchAbort=null,indexPromise=null,placeMarker=null;
+function runSearch(){
+  clearTimeout(searchTimer);if(searchAbort)searchAbort.abort();
+  const seq=++searchSeq,q=$("search").value.trim(),mode=$("searchMode").value,el=$("results");
+  el.replaceChildren();el.hidden=!q;if(!q)return;
+  const norm=s=>s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  const term=norm(q);
+  const section=(title)=>{const t=document.createElement("p");t.className="resultType";t.textContent=title;el.append(t)};
+  const addResult=(label,action)=>{const b=document.createElement("button");b.textContent=label;b.onclick=async()=>{el.hidden=true;try{await action()}catch(e){say(e.message)}};el.append(b)};
+  if(mode==="all"||mode==="place"){
+    const matches=namesOfMunicipalities().filter(n=>norm(n).includes(term)).slice(0,8);
+    if(matches.length){section("Fixpunktgemeinden");for(const name of matches)addResult(name.replace("_"," – "),async()=>{await activate(name,true);const rows=byMunicipality.get(name)||[];if(rows.length)map.fitBounds(L.latLngBounds(rows.map(p=>[p.lat,p.lon])),{maxZoom:16})})}
+  }
+  const numeric=/^\d{4,}$/.test(q);
+  const doPoints=(mode==="point"||mode==="all"&&numeric)&&q.length>=3;
+  const doRemote=mode!=="point"&&q.length>=2;
+  if(!doPoints&&!doRemote){if(!el.childElementCount)el.textContent="Mindestens zwei Zeichen eingeben.";return}
+  const pending=document.createElement("p");pending.textContent="Suche …";el.append(pending);
+  searchTimer=setTimeout(async()=>{
+    try{
+      if(doPoints){
+        if(!searchIndex){
+          if(!indexPromise)indexPromise=fetch("suche.json",{cache:"no-cache"}).then(res=>{if(!res.ok)throw Error("Suchindex nicht verfügbar");return res.json()}).catch(e=>{indexPromise=null;throw e});
+          searchIndex=await indexPromise;
+        }
+        if(seq!==searchSeq)return;
+        const matches=[...new Map([...searchIndex,...imported.map(p=>[p.nummer,p.gemeinde])].filter(x=>x[0].startsWith(q)).map(x=>[JSON.stringify(x),x])).values()];
+        if(matches.length){section("Fixpunkte");for(const [number,name] of matches.slice(0,12))addResult(number+" · "+name.replace("_"," – "),async()=>{await activate(name,true);$("hideMissing").checked=false;const rows=(byMunicipality.get(name)||[]).filter(p=>p.nummer===number);if(rows.length===1){map.setView([rows[0].lat,rows[0].lon],18);choose(rows[0])}else if(rows.length){map.fitBounds(L.latLngBounds(rows.map(p=>[p.lat,p.lon])),{maxZoom:18});el.replaceChildren();section("Mehrere Punkte – Koordinaten wählen");for(const p of rows)addResult(p.nummer+" · E "+p.e+" / N "+p.n,()=>{map.setView([p.lat,p.lon],18);choose(p)});el.hidden=false}})}
+      }
+      if(doRemote){
+        searchAbort=new AbortController();
+        const parcel=mode==="parcel"||/^(parzelle|parcel|parcelle|ch\d)/i.test(q)||/\d/.test(q);
+        const origins=mode==="parcel"?"parcel":mode==="place"?"gg25,zipcode,gazetteer,address":parcel?"parcel,gg25,gazetteer,address":"gg25,zipcode,gazetteer,address";
+        const params=new URLSearchParams({searchText:q,type:"locations",origins,lang:"de",sr:"4326",limit:"15"});
+        const res=await fetch("https://api3.geo.admin.ch/rest/services/ech/SearchServer?"+params,{signal:searchAbort.signal});
+        if(!res.ok)throw Error("GeoAdmin-Suche: HTTP "+res.status);
+        const data=await res.json();if(seq!==searchSeq)return;
+        const results=(data.results||[]).map(x=>x.attrs).filter(x=>Number.isFinite(Number(x.lat))&&Number.isFinite(Number(x.lon))&&Number(x.lat)>40&&Number(x.lat)<50&&Number(x.lon)>4&&Number(x.lon)<12);
+        if(results.length){section(mode==="parcel"?"Parzellen":"GeoAdmin – Orte, Adressen und Parzellen");
+          for(const x of results){const parsed=new DOMParser().parseFromString(String(x.label||x.detail||"Suchtreffer"),"text/html");const label=parsed.body.textContent||"Suchtreffer";addResult((x.origin==="parcel"?"Parzelle · ":"")+label,()=>{selected=null;$("panel").hidden=true;const pos=[Number(x.lat),Number(x.lon)];if(placeMarker)placeMarker.remove();placeMarker=L.circleMarker(pos,{radius:10,color:"#c88700",weight:3,fillOpacity:.12}).addTo(map);const tooltip=document.createElement("span");tooltip.textContent=label;placeMarker.bindTooltip(tooltip).openTooltip();map.setView(pos,x.origin==="parcel"?18:15);if(x.origin==="parcel"){$("avToggle").checked=true;av.addTo(map)}say(label)})}
+        }
+      }
+    }catch(e){if(seq===searchSeq&&e.name!=="AbortError"){const p=document.createElement("p");p.textContent=e.message;el.append(p)}}finally{if(seq===searchSeq){pending.remove();if(!el.childElementCount)el.textContent="Keine Treffer – bei Parzellen Gemeinde und Nummer eingeben."}}
+  },300);
+}
+$("search").oninput=runSearch;$("searchMode").onchange=()=>{$("search").placeholder=$("searchMode").value==="parcel"?"Gemeinde und Parzellennummer / EGRID":"Ort, Parzelle oder Punktnummer suchen";runSearch()};
+$("search").onkeydown=e=>{if(e.key==="Escape"){$("results").hidden=true;clearTimeout(searchTimer);searchSeq++;if(searchAbort)searchAbort.abort()}else if(e.key==="Enter"){const b=$("results").querySelector("button");if(b&&!$("results").hidden){e.preventDefault();b.click()}}};
+document.addEventListener("click",e=>{if(!e.target.closest("#results, #search, #searchMode"))$("results").hidden=true});
 function project(p){const y=(Number(p.e)-2600000)/1e6,x=(Number(p.n)-1200000)/1e6;return {...p,lat:(16.9023892+3.238272*x-.270978*y*y-.002528*x*x-.0447*y*y*x-.0140*x*x*x)*100/36,lon:(2.6779094+4.728982*y+.791484*y*x+.1306*y*x*x-.0436*y*y*y)*100/36}}
 async function allRows(table,order){let result=[];for(let from=0;;from+=500){let q=db.from(table).select("*");for(const k of order)q=q.order(k);const {data,error}=await q.range(from,from+499);if(error)throw error;result.push(...data);if(data.length<500)return result}}
 async function refresh(){if(!role)return;const [imports,reports]=await Promise.all([allRows("fp_imports",["gemeinde","nummer"]),allRows("fp_state",["point_key"])]);imported=imports;states=new Map(reports.map(s=>[s.point_key,s]));rebuild();municipalities();if(selected){const p=points.find(p=>revision(p)===revision(selected))||points.find(p=>ident(p)===ident(selected)&&!p.duplicate);if(p)choose(p);else{selected=null;$("panel").hidden=true}}}
