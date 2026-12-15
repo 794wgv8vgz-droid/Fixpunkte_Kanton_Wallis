@@ -60,13 +60,14 @@ html=index.read_text(encoding='utf-8')
 html,n=re.subn(r'src="app\.js(?:\?v=[^"]*)?"',f'src="{asset}"',html)
 if n != 1:
     raise ValueError('App script reference not found or ambiguous')
-html=html.replace('Feldkontrolle</small>','Feldkontrolle · V10</small>')
+html=html.replace('Feldkontrolle</small>','Feldkontrolle · V11</small>')
 config=dest/'config.js'
 config_asset='config-'+hashlib.sha256(config.read_bytes()).hexdigest()[:16]+'.js'
 shutil.copyfile(config,dest/config_asset)
 html=html.replace('src="config.js"',f'src="{config_asset}"')
 index.write_text(html,encoding='utf-8')
 (dest/'gemeinsam.html').write_text(html,encoding='utf-8')
+(dest/'karte.html').write_text(html,encoding='utf-8')
 # A new entry URL bypasses previously cached HTML; local browser data stays on the same origin.
 (dest/'start.html').write_text(html,encoding='utf-8')
 print(f'App entry: start.html; asset: {asset}')
