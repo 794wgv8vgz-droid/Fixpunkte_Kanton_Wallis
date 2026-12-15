@@ -35,9 +35,9 @@ function draw(){
   visible=[];const groups=new Map();
   for(const name of active)for(const p of (byMunicipality.get(name)||[])){if(!bounds.contains([p.lat,p.lon])||pointAlpha*(municipalityOpacity.get(name)??1)<=0)continue;const s=state(p).status;if(s==="missing"&&$("hideMissing").checked)continue;const xy=map.latLngToContainerPoint([p.lat,p.lon]);const alpha=pointAlpha*(municipalityOpacity.get(name)??1),key=s+":"+alpha;if(!groups.has(key))groups.set(key,{s,alpha,items:[]});groups.get(key).items.push([p,xy]);visible.push([p,xy]);}
   for(const {s,alpha,items} of groups.values()){ctx.globalAlpha=alpha;ctx.fillStyle=colors[s];ctx.strokeStyle="white";ctx.lineWidth=1.15;ctx.beginPath();for(const [p,xy] of items){ctx.moveTo(xy.x+radius,xy.y);ctx.arc(xy.x,xy.y,radius,0,Math.PI*2);}ctx.fill();ctx.stroke();}ctx.globalAlpha=1;
-  if(selected&&active.has(selected.gemeinde)){const xy=map.latLngToContainerPoint([selected.lat,selected.lon]);ctx.beginPath();ctx.arc(xy.x,xy.y,11,0,Math.PI*2);ctx.strokeStyle="#111";ctx.lineWidth=2;ctx.stroke();}
+  if(selected&&active.has(selected.gemeinde)&&pointAlpha*(municipalityOpacity.get(selected.gemeinde)??1)>0&&!document.body.classList.contains("printMode")){const xy=map.latLngToContainerPoint([selected.lat,selected.lon]);ctx.beginPath();ctx.arc(xy.x,xy.y,11,0,Math.PI*2);ctx.strokeStyle="#111";ctx.lineWidth=2;ctx.stroke();}
   // Punktnummern erst im Detailmassstab, mit Kollisionsschutz.
-  if(z>=16.5||document.body.classList.contains("printMode")&&$("printLabels").checked){
+  if(document.body.classList.contains("printMode")?$("printLabels").checked:z>=16.5){
     ctx.font="600 12px Arial";ctx.textBaseline="middle";ctx.lineJoin="round";
     const occupied=new Set(), cell=18;
     const labelPoints=selected?[...visible].sort((a,b)=>(a[0]===selected?-1:0)-(b[0]===selected?-1:0)):visible;
