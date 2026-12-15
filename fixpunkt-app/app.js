@@ -7,31 +7,37 @@ let manifest=[],loaded=new Map(),loading=new Map(),imported=[],searchIndex=null;
 const ident=p=>JSON.stringify([p.gemeinde,p.nummer]);
 const revision=p=>JSON.stringify([p.gemeinde,p.nummer,Number(p.e).toFixed(3),Number(p.n).toFixed(3),p.h==null?"":Number(p.h).toFixed(3),String(p.code)]);
 const state=p=>states.get(revision(p))||{status:"unknown",checked_at:null};
-const map=L.map("map",{maxZoom:21,zoomSnap:0,preferCanvas:true,zoomAnimation:false,fadeAnimation:false}).setView([46.28,7.85],10);
+const map=L.map("map",{maxZoom:21,zoomSnap:0,preferCanvas:true,zoomAnimation:true,fadeAnimation:true,zoomDelta:0.5,wheelPxPerZoomLevel:100}).setView([46.28,7.85],10);
 const tile=id=>L.tileLayer("https://wmts.geo.admin.ch/1.0.0/"+id+"/default/current/3857/{z}/{x}/{y}.jpeg",{maxNativeZoom:18,maxZoom:21,updateWhenIdle:true,updateWhenZooming:false,keepBuffer:2,attribution:"© swisstopo"});
-const sat=tile("ch.swisstopo.swissimage").addTo(map), land=tile("ch.swisstopo.pixelkarte-farbe");
-const av=L.tileLayer.wms("https://wms.geo.admin.ch/",{layers:"ch.swisstopo-vd.amtliche-vermessung",format:"image/png",transparent:true,version:"1.3.0",opacity:.32,maxZoom:21,updateWhenIdle:true,updateWhenZooming:false,keepBuffer:1,tileSize:512,attribution:"© Amtliche Vermessung / swisstopo"});
+const sat=tile("ch.swisstopo.swissimage").setZIndex(2).addTo(map), land=tile("ch.swisstopo.pixelkarte-farbe").setZIndex(1);
+const municipalityOpacity=new Map();
+const av=L.tileLayer.wms("https://wms.geo.admin.ch/",{layers:"ch.swisstopo-vd.amtliche-vermessung",format:"image/png",transparent:true,version:"1.3.0",opacity:.32,maxZoom:21,updateWhenIdle:true,updateWhenZooming:false,keepBuffer:1,tileSize:512,zIndex:3,attribution:"© Amtliche Vermessung / swisstopo"});
 function syncAV(){const enabled=$("avToggle").checked;const show=enabled&&map.getZoom()>=14;if(show&&!map.hasLayer(av))av.addTo(map);if(!show&&map.hasLayer(av))map.removeLayer(av);$("avHint").textContent=enabled&&!show?"Aktiv · erscheint beim Hineinzoomen":"";}
 map.on("zoomend",syncAV);syncAV();
-function background(useSat){if(useSat){map.removeLayer(land);sat.addTo(map);sat.bringToBack()}else{map.removeLayer(sat);land.addTo(map);land.bringToBack()}$("baseSat").setAttribute("aria-pressed",String(useSat));$("baseLand").setAttribute("aria-pressed",String(!useSat));}
-$("baseSat").onclick=()=>background(true);$("baseLand").onclick=()=>background(false);
+function syncBase(){
+ for(const [id,layer] of [["satToggle",sat],["landToggle",land]]){if($(id).checked&&!map.hasLayer(layer))layer.addTo(map);if(!$(id).checked&&map.hasLayer(layer))map.removeLayer(layer)}
+}
+$("satToggle").onchange=syncBase;$("landToggle").onchange=syncBase;
 $("avToggle").onchange=syncAV;
+for(const [id,layer] of [["satOpacity",sat],["landOpacity",land],["avOpacity",av],["pointOpacity",null]]){
+ const el=$(id);el.oninput=()=>{$(id+"Value").textContent=el.value+" %";if(layer)layer.setOpacity(Number(el.value)/100);else redraw()};
+}
 $("closePoint").onclick=()=>{selected=null;$("panel").hidden=true;redraw()};
 $("municipalitySearch").oninput=filterMunicipalities;
 function filterMunicipalities(){const q=$("municipalitySearch").value.toLowerCase().trim();for(const label of $("municipalities").children)label.hidden=!label.textContent.toLowerCase().includes(q)}
 av.on("tileerror",()=>{if(!role)say("Open Data AV momentan nicht verfügbar; Hintergrundkarte bleibt nutzbar.")});
 const canvas=document.createElement("canvas");canvas.className="fp-overlay";map.getContainer().appendChild(canvas);
-const ctx=canvas.getContext("2d");let visible=[],redrawPending=false;
+const ctx=canvas.getContext("2d");let visible=[],redrawPending=false,zoomAnimating=false,drawnCenter=null,drawnZoom=null;
 function draw(){
-  redrawPending=false;const size=map.getSize(),ratio=devicePixelRatio||1;
+  redrawPending=false;if(zoomAnimating)return;const size=map.getSize(),ratio=Math.min(devicePixelRatio||1,2);drawnCenter=map.getCenter();drawnZoom=map.getZoom();
   if(canvas.width!==Math.round(size.x*ratio)||canvas.height!==Math.round(size.y*ratio)){canvas.width=Math.round(size.x*ratio);canvas.height=Math.round(size.y*ratio);canvas.style.width=size.x+"px";canvas.style.height=size.y+"px";canvas.style.left="0";canvas.style.top="0"}ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,size.x,size.y);
-  const bounds=map.getBounds().pad(.02),z=map.getZoom(),radius=z<10?2.8:z<13?4:5.5;
-  visible=[];const groups={unknown:[],present:[],missing:[]};
-  for(const name of active)for(const p of (byMunicipality.get(name)||[])){if(!bounds.contains([p.lat,p.lon]))continue;const s=state(p).status;if(s==="missing"&&$("hideMissing").checked)continue;const xy=map.latLngToContainerPoint([p.lat,p.lon]);groups[s].push([p,xy]);visible.push([p,xy]);}
-  for(const s of ["unknown","present","missing"]){ctx.fillStyle=colors[s];ctx.strokeStyle="white";ctx.lineWidth=.8;ctx.beginPath();for(const [p,xy] of groups[s]){ctx.moveTo(xy.x+radius,xy.y);ctx.arc(xy.x,xy.y,radius,0,Math.PI*2);}ctx.fill();ctx.stroke();}
+  const bounds=map.getBounds().pad(.02),z=map.getZoom(),radius=4.5;const pointAlpha=Number($("pointOpacity").value)/100;
+  visible=[];const groups=new Map();
+  for(const name of active)for(const p of (byMunicipality.get(name)||[])){if(!bounds.contains([p.lat,p.lon])||pointAlpha*(municipalityOpacity.get(name)??1)<=0)continue;const s=state(p).status;if(s==="missing"&&$("hideMissing").checked)continue;const xy=map.latLngToContainerPoint([p.lat,p.lon]);const alpha=pointAlpha*(municipalityOpacity.get(name)??1),key=s+":"+alpha;if(!groups.has(key))groups.set(key,{s,alpha,items:[]});groups.get(key).items.push([p,xy]);visible.push([p,xy]);}
+  for(const {s,alpha,items} of groups.values()){ctx.globalAlpha=alpha;ctx.fillStyle=colors[s];ctx.strokeStyle="white";ctx.lineWidth=1.15;ctx.beginPath();for(const [p,xy] of items){ctx.moveTo(xy.x+radius,xy.y);ctx.arc(xy.x,xy.y,radius,0,Math.PI*2);}ctx.fill();ctx.stroke();}ctx.globalAlpha=1;
   if(selected&&active.has(selected.gemeinde)){const xy=map.latLngToContainerPoint([selected.lat,selected.lon]);ctx.beginPath();ctx.arc(xy.x,xy.y,11,0,Math.PI*2);ctx.strokeStyle="#111";ctx.lineWidth=2;ctx.stroke();}
   // Punktnummern erst im Detailmassstab, mit Kollisionsschutz.
-  if(z>=17){
+  if(z>=16.5||document.body.classList.contains("printMode")&&$("printLabels").checked){
     ctx.font="600 12px Arial";ctx.textBaseline="middle";ctx.lineJoin="round";
     const occupied=new Set(), cell=18;
     const labelPoints=selected?[...visible].sort((a,b)=>(a[0]===selected?-1:0)-(b[0]===selected?-1:0)):visible;
@@ -41,13 +47,25 @@ function draw(){
       const keys=[];
       for(let i=Math.floor((x-2)/cell);i<=Math.floor((x+w+2)/cell);i++)for(let j=Math.floor((y-8)/cell);j<=Math.floor((y+8)/cell);j++)keys.push(i+":"+j);
       if(keys.some(k=>occupied.has(k)))continue;
-      keys.forEach(k=>occupied.add(k));ctx.strokeStyle="white";ctx.lineWidth=3.5;ctx.strokeText(text,x,y);ctx.fillStyle="#16232b";ctx.fillText(text,x,y);
+      keys.forEach(k=>occupied.add(k));ctx.globalAlpha=pointAlpha*(municipalityOpacity.get(p.gemeinde)??1)*(document.body.classList.contains("printMode")?1:Math.min(1,Math.max(0,(z-16.5)*2)));ctx.strokeStyle="white";ctx.lineWidth=3.5;ctx.strokeText(text,x,y);ctx.fillStyle="#16232b";ctx.fillText(text,x,y);
     }
   }
+  ctx.globalAlpha=1;
   $("count").textContent=visible.length+" im Ausschnitt";
 }
 function redraw(){if(!redrawPending){redrawPending=true;requestAnimationFrame(draw)}}
 map.on("move zoom resize",redraw);
+canvas.style.transformOrigin="0 0";
+map.on("zoomanim",e=>{
+ if(drawnCenter===null)return;
+ zoomAnimating=true;
+ const k=map.getZoomScale(e.zoom,drawnZoom),sz=map.getSize();
+ const delta=map.project(drawnCenter,e.zoom).subtract(map.project(e.center,e.zoom));
+ const x=delta.x+(1-k)*sz.x/2,y=delta.y+(1-k)*sz.y/2;
+ canvas.style.transition="transform 250ms cubic-bezier(0,0,.25,1)";
+ canvas.style.transform="translate("+x+"px,"+y+"px) scale("+k+")";
+});
+map.on("zoomend",()=>{zoomAnimating=false;canvas.style.transition="none";canvas.style.transform="none";draw()});
 map.on("click",ev=>{let nearest=null,best=14*14;for(const [p,xy] of visible){const d=(ev.containerPoint.x-xy.x)**2+(ev.containerPoint.y-xy.y)**2;if(d<best){best=d;nearest=p}}if(nearest)choose(nearest)});
 function choose(p){
   selected=p;$("panel").hidden=false;$("pointTitle").textContent=p.nummer;
@@ -91,7 +109,7 @@ async function activate(name,on){
 function municipalities(){
   const list=namesOfMunicipalities(),el=$("municipalities");el.replaceChildren();
   for(const name of list){const label=document.createElement("label"),b=document.createElement("input");b.type="checkbox";b.checked=active.has(name);b.onchange=()=>activate(name,b.checked);const m=manifest.find(m=>m.name===name);label.append(b,document.createTextNode(" "+name.replace("_"," – ")+(loading.has(name)?" · lädt …":m?" ("+m.count+")":"")));el.append(label)}
-  const shown=$("activeMunicipalities");if(shown){shown.replaceChildren();for(const name of active){const label=document.createElement("label"),b=document.createElement("input");b.type="checkbox";b.checked=true;b.onchange=()=>activate(name,false);label.append(b,document.createTextNode(" "+name.replace("_"," – ")+(loading.has(name)?" · lädt …":"")));shown.append(label)}if(!active.size)shown.textContent="Keine Fixpunktgemeinden aktiviert."}
+  const shown=$("activeMunicipalities");if(shown){shown.replaceChildren();for(const name of active){const label=document.createElement("label"),b=document.createElement("input");b.type="checkbox";b.checked=true;b.onchange=()=>activate(name,false);label.append(b,document.createTextNode(" "+name.replace("_"," – ")+(loading.has(name)?" · lädt …":"")));shown.append(label)}if(!active.size)shown.textContent="Keine Fixpunktgemeinden aktiviert.";else for(const [i,label] of [...shown.children].entries()){const name=[...active][i];const row=document.createElement("div");row.className="municipalitySlider";const range=document.createElement("input"),value=document.createElement("small");range.type="range";range.min=0;range.max=100;range.value=Math.round((municipalityOpacity.get(name)??1)*100);range.setAttribute("aria-label","Deckkraft "+name);value.textContent=range.value+" %";range.oninput=()=>{municipalityOpacity.set(name,Number(range.value)/100);value.textContent=range.value+" %";redraw()};row.append(range,value);label.after(row)}}
   filterMunicipalities();redraw();
 }
 $("all").onclick=async()=>{if(!confirm("Alle Gemeinden laden? Auf dem TDC oder Handy kann das länger dauern."))return;const list=namesOfMunicipalities();for(const n of list)active.add(n);municipalities();try{await loadMany(list)}catch(e){say(e.message)}municipalities()};
@@ -100,20 +118,27 @@ $("toggleFilters").onclick=()=>{$("filters").hidden=!$("filters").hidden;$("togg
 L.control.scale({imperial:false,position:"bottomleft"}).addTo(map);
 let savedPrintView=null,printPageStyle=null;
 function printLayout(){
-  const a3=$("paper").value==="A3",landscape=$("orientation").value==="landscape";
-  const short=a3?297:210,long=a3?420:297;
-  const w=(landscape?long:short)-22,h=(landscape?short:long)-46;
+  const formats={A5:[148,210],A4:[210,297],A3:[297,420],A2:[420,594],A1:[594,841],A0:[841,1189]};
+  const [short,long]=formats[$("paper").value]||formats.A4,landscape=$("orientation").value==="landscape";
+  const margin=Number($("printMargin").value),plain=$("printLayout").value==="map";
+  const w=(landscape?long:short)-2*margin-2,h=(landscape?short:long)-2*margin-(plain?8:32);
+  $("printHeading").hidden=plain;$("printFooter").hidden=plain;$("legend").hidden=!$("printLegend").checked;
+  $("printNorthArrow").hidden=!$("printNorth").checked;
+  $("printTitleText").textContent=$("printTitle").value.trim()||"Fixpunktplan Wallis";
+  $("printSheetSize").textContent=w+" × "+h+" mm Kartenfläche";
   document.body.style.setProperty("--paper-width",w+"mm");
   document.body.style.setProperty("--map-height",h+"mm");
   if(!printPageStyle){printPageStyle=document.createElement("style");document.head.append(printPageStyle)}
-  printPageStyle.textContent="@page {size: "+$("paper").value+" "+$("orientation").value+"; margin: 10mm;}";
-  requestAnimationFrame(()=>{map.invalidateSize({pan:false});const scale=Number($("printScale").value);if(scale){const lat=map.getCenter().lat*Math.PI/180;const resolution=scale*.0254/96;const z=Math.log2(156543.03392804097*Math.cos(lat)/resolution);map.setZoom(Math.max(0,Math.min(21,z)),{animate:false})}redraw();updatePrintMeta()});
+  printPageStyle.textContent="@page {size: "+$("paper").value+" "+$("orientation").value+"; margin: "+margin+"mm;}";
+  requestAnimationFrame(()=>{map.invalidateSize({pan:false});const scale=Number($("printScale").value==="custom"?$("customScale").value:$("printScale").value);if(scale>=100&&scale<=1000000){const lat=map.getCenter().lat*Math.PI/180;const resolution=scale*.0254/96;const z=Math.log2(156543.03392804097*Math.cos(lat)/resolution);map.setZoom(Math.max(0,Math.min(21,z)),{animate:false})}redraw();updatePrintMeta()});
 }
 function updatePrintMeta(){if(!savedPrintView)return;const center=map.getCenter(),size=map.getSize();const left=map.containerPointToLatLng([0,size.y/2]),right=map.containerPointToLatLng([size.x,size.y/2]);const scale=map.distance(left,right)/(size.x*.0254/96);$("printMeta").textContent="ca. 1:"+Math.round(scale)+" · "+new Date().toLocaleDateString("de-CH")}
 function openPrint(){if(savedPrintView)return;savedPrintView={center:map.getCenter(),zoom:map.getZoom()};$("results").hidden=true;$("printOptions").hidden=false;$("printHeading").hidden=false;document.body.classList.add("printMode");printLayout()}
-$("paper").onchange=printLayout;$("orientation").onchange=printLayout;$("printScale").onchange=printLayout;
-$("printClose").onclick=()=>{if(!savedPrintView)return;const v=savedPrintView;savedPrintView=null;document.body.classList.remove("printMode");$("printOptions").hidden=true;$("printHeading").hidden=true;if(printPageStyle)printPageStyle.textContent="";requestAnimationFrame(()=>{map.invalidateSize({pan:false});map.setView(v.center,v.zoom,{animate:false});redraw()})};
-$("printNow").onclick=()=>{updatePrintMeta();draw();window.print()};
+for(const id of ["paper","orientation","printMargin","printLayout","printLegend","printNorth","printLabels"])$(id).onchange=printLayout;
+$("printScale").onchange=()=>{$("customScaleWrap").hidden=$("printScale").value!=="custom";printLayout()};
+$("customScale").onchange=printLayout;$("printTitle").oninput=()=>{$("printTitleText").textContent=$("printTitle").value||"Fixpunktplan Wallis"};
+$("printClose").onclick=()=>{if(!savedPrintView)return;const v=savedPrintView;savedPrintView=null;document.body.classList.remove("printMode");$("printOptions").hidden=true;$("printHeading").hidden=true;$("printFooter").hidden=true;$("printNorthArrow").hidden=true;$("legend").hidden=false;if(printPageStyle)printPageStyle.textContent="";requestAnimationFrame(()=>{map.invalidateSize({pan:false});map.setView(v.center,v.zoom,{animate:false});redraw()})};
+$("printNow").onclick=()=>{const layers=[sat,land,av].filter(l=>map.hasLayer(l));if(layers.some(l=>l.isLoading())){say("Kartendaten laden noch. Bitte Druck erst nach vollständiger Darstellung starten.");$("printFeedback").textContent="Kartendaten werden noch geladen. Bitte nochmals drucken, wenn die Karte vollständig ist.";return}if($("printScale").value==="custom"&&!(Number($("customScale").value)>=100&&Number($("customScale").value)<=1000000)){ $("printFeedback").textContent="Gültigen Massstab zwischen 1:100 und 1:1’000’000 eingeben.";return} $("printFeedback").textContent="";updatePrintMeta();draw();window.print()};
 map.on("moveend zoomend",updatePrintMeta);
 
 $("gps").onclick=()=>{if(!navigator.geolocation)return say("GPS nicht verfügbar");navigator.geolocation.getCurrentPosition(p=>{const pos=[p.coords.latitude,p.coords.longitude];if(gpsMarker)gpsMarker.remove();gpsMarker=L.circleMarker(pos,{radius:8,color:"#fff",fillColor:"#0084ff",fillOpacity:1}).addTo(map).bindTooltip("Dein Standort");map.setView(pos,16)},e=>say("Standort nicht verfügbar. Bitte Standortzugriff im Browser erlauben: "+e.message),{enableHighAccuracy:true,timeout:15000})};
