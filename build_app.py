@@ -31,7 +31,7 @@ for p in points:
         conflicts+=1
 if not points:
     raise ValueError('Keine Fixpunkte gefunden')
-shutil.copytree('fixpunkt-app',dest,dirs_exist_ok=True,ignore=shutil.ignore_patterns('schema.sql'))
+shutil.copytree('fixpunkt-app',dest,dirs_exist_ok=True,ignore=shutil.ignore_patterns('*.sql'))
 groups=defaultdict(list)
 for p in points:
     groups[p['gemeinde']].append(p)
@@ -60,8 +60,13 @@ html=index.read_text(encoding='utf-8')
 html,n=re.subn(r'src="app\.js(?:\?v=[^"]*)?"',f'src="{asset}"',html)
 if n != 1:
     raise ValueError('App script reference not found or ambiguous')
-html=html.replace('Feldkontrolle</small>','Feldkontrolle · V9.1</small>')
+html=html.replace('Feldkontrolle</small>','Feldkontrolle · V10</small>')
+config=dest/'config.js'
+config_asset='config-'+hashlib.sha256(config.read_bytes()).hexdigest()[:16]+'.js'
+shutil.copyfile(config,dest/config_asset)
+html=html.replace('src="config.js"',f'src="{config_asset}"')
 index.write_text(html,encoding='utf-8')
+(dest/'gemeinsam.html').write_text(html,encoding='utf-8')
 # A new entry URL bypasses previously cached HTML; local browser data stays on the same origin.
 (dest/'start.html').write_text(html,encoding='utf-8')
 print(f'App entry: start.html; asset: {asset}')
